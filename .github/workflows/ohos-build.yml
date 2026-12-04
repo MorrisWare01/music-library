@@ -1,0 +1,44 @@
+name: HarmonyOS Build
+
+# DevEco/HarmonyOS SDK and GitCode LFS access must be provisioned on this runner.
+# Deliberately not triggered by pull requests on a persistent self-hosted runner.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'HAP version, e.g. 0.2.0'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ohos-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: [self-hosted, harmonyos]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test build tooling
+        run: python3 -m unittest discover -s client/tool -p 'test_*.py'
+      - name: Build unsigned ARM64 HAP
+        env:
+          OHOS_FLUTTER: ${{ vars.OHOS_FLUTTER }}
+          APP_VERSION: ${{ inputs.version }}
+        run: >-
+          python3 client/tool/build_ohos.py
+          --build-name="$APP_VERSION"
+          --build-number="$GITHUB_RUN_NUMBER"
+          --repository="$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harmonyos-arm64-unsigned-${{ github.run_number }}
+          path: |
+            client/build/ohos-project/ohos/entry/build/**/outputs/**/*.hap
+            client/build/ohos-project/build/ohos/**/*.hap
+          if-no-files-found: error
+          retention-days: 14

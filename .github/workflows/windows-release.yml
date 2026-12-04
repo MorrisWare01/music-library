@@ -1,0 +1,136 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Installer version, e.g. 0.2.1 (manual runs upload an artifact only)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Validate tooling and prepare public configuration
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $env:GITHUB_REF_NAME.Substring(1)
+          } else { $env:RELEASE_VERSION }
+          $buildNumber = 1000 + [int]$env:GITHUB_RUN_NUMBER
+          python -m unittest discover -s client/tool -p 'test_build_windows_installer.py'
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging tests failed' }
+          python client/tool/build_windows_installer.py prepare --version "$version" --build-number "$buildNumber"
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid release configuration' }
+          flutter config --enable-windows-desktop
+          flutter doctor -v
+
+      - name: Install dependencies
+        working-directory: client
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check Windows update asset compatibility
+        working-directory: client
+        run: flutter test --no-pub test/update_asset_test.dart
+
+      - name: Build Windows x64 Release
+        working-directory: client
+        run: |
+          # windows-2022 is an x64 host; Flutter selects the host architecture.
+          flutter build windows --release --no-pub `
+            --build-name="$env:APP_VERSION" --build-number="$env:APP_BUILD_NUMBER" `
+            --dart-define="UPDATE_GITHUB_REPOSITORY=$env:GITHUB_REPOSITORY"
+
+      - name: Install Inno Setup and locate app-local VC runtime
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) { throw 'Inno Setup 6 compiler not found' }
+          "INNO_COMPILER=$compiler" >> $env:GITHUB_ENV
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ toolchain not found' }
+          $redist = Join-Path $vs 'VC\Redist\MSVC'
+          $runtime = Get-ChildItem "$redist\*\x64\Microsoft.VC*.CRT" -Directory |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$runtime) { throw 'x64 Visual C++ redistributable directory not found' }
+          "VC_RUNTIME=$($runtime.FullName)" >> $env:GITHUB_ENV
+
+      - name: Package unsigned x64 installer and SHA-256
+        run: |
+          python client/tool/build_windows_installer.py package `
+            --version "$env:APP_VERSION" --build-number "$env:APP_BUILD_NUMBER" `
+            --runtime "$env:VC_RUNTIME" --compiler "$env:INNO_COMPILER"
+
+      - name: Smoke test per-user installation and uninstall
+        run: |
+          $installer = (Get-ChildItem dist/windows/*.exe).FullName
+          $target = Join-Path $env:RUNNER_TEMP 'music-install-smoke'
+          $install = Start-Process $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installation failed: $($install.ExitCode)" }
+          foreach ($file in @('music_client.exe', 'flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'data\app.so', 'data\flutter_assets\AssetManifest.bin')) {
+            if (!(Test-Path (Join-Path $target $file))) { throw "Installed bundle missing $file" }
+          }
+          $uninstall = Start-Process (Join-Path $target 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed: $($uninstall.ExitCode)" }
+          if (Test-Path (Join-Path $target 'music_client.exe')) { throw 'Uninstall left the application executable' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-x64-${{ env.APP_VERSION }}
+          path: dist/windows/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-release-x64-*
+          merge-multiple: true
+          path: dist
+      - name: Publish Windows installer to shared GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          # Android may create the same release concurrently. Recheck if creation
+          # loses the race; always upload only this platform's assets afterwards.
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes || gh release view "$RELEASE_TAG" > /dev/null
+          fi
+          gh release upload "$RELEASE_TAG" dist/* --clobber

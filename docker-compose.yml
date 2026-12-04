@@ -1,0 +1,18 @@
+services:
+  library:
+    build: ./server
+    ports:
+      - "18473:18473"
+    volumes:
+      - /music:/music:ro
+    env_file:
+      - .env
+    environment:
+      MUSIC_ROOT: /music
+    networks:
+      - default
+      - mysql_default
+
+networks:
+  mysql_default:
+    external: true

@@ -1,0 +1,47 @@
+name: music_client
+description: Browse and play a music folder served over HTTP.
+publish_to: "none"
+version: 0.2.0
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  crypto: ^3.0.8
+  dio: ^5.11.1
+  ffi: ^2.1.4
+  file_selector: ^1.1.0
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.5.0
+  flutter_svg: ^2.0.17
+  material_ui: ^1.11.1
+  # Upstream #1352: avoid deleted NativeCallable callbacks on hot restart.
+  media_kit:
+    git:
+      url: https://github.com/media-kit/media-kit.git
+      path: media_kit
+      ref: 7762e2cf540d6f14e7b1fe8f4e62e0680cb5f48f
+  media_kit_libs_audio: ^1.0.7
+  package_info_plus: ^10.2.2
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  pub_semver: ^2.2.1
+  screen_retriever: ^0.2.2
+  shared_preferences: ^2.3.3
+  tray_manager: ^0.5.2
+  url_launcher: ^6.3.3
+  window_manager: ^0.4.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/tray_icon.ico
+    - assets/tray_icon.png
+    - assets/playback/

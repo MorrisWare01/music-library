@@ -1,0 +1,7 @@
+# 复制为 client/android/key.properties（已在 .gitignore，勿提交）。
+# storeFile 路径相对于 client/android/ 目录。
+
+storePassword=your-store-password
+keyPassword=your-key-password
+keyAlias=upload
+storeFile=../keystore/upload-keystore.jks

@@ -1,0 +1,19 @@
+/.env
+/client/.env
+/client/.env.*
+/dist/
+
+# Local sessions, machine files and generated reports.
+.DS_Store
+/.pi/
+/client/android/build/
+
+# Private credentials and local deployment/signing configuration.
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore

@@ -1,0 +1,174 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'APK version, e.g. 0.2.0 (manual runs only upload an Actions artifact)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Prepare version and signing
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          VERSION_CODE_BASE: ${{ vars.ANDROID_VERSION_CODE_BASE || '1000' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+          import re
+
+          version = (os.environ['GITHUB_REF_NAME'][1:]
+                     if os.environ['GITHUB_EVENT_NAME'] == 'push'
+                     else os.environ['RELEASE_VERSION'])
+          if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version):
+              raise SystemExit('Version must be a stable semantic version, e.g. v0.2.0')
+          build_number = int(os.environ['VERSION_CODE_BASE']) + int(os.environ['GITHUB_RUN_NUMBER'])
+          if not 0 < build_number <= 2100000000:
+              raise SystemExit('Invalid Android versionCode')
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write(f'APP_VERSION={version}\nAPP_BUILD_NUMBER={build_number}\n')
+
+          for key in ('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD',
+                      'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'):
+              if not os.environ.get(key):
+                  raise SystemExit(f'Missing required signing secret: {key}')
+          keystore = Path(os.environ['RUNNER_TEMP']) / 'release.jks'
+          keystore.write_bytes(base64.b64decode(os.environ['ANDROID_KEYSTORE_BASE64'], validate=True))
+          keystore.chmod(0o600)
+
+          # Escape Java .properties syntax, including Unicode passwords/aliases.
+          def escape(value):
+              out = ''
+              for char in value:
+                  if char in '\\:=#! ':
+                      out += '\\' + char
+                  elif char == '\n':
+                      out += r'\n'
+                  elif char == '\r':
+                      out += r'\r'
+                  elif char == '\t':
+                      out += r'\t'
+                  elif ord(char) > 126 or ord(char) < 32:
+                      encoded = char.encode('utf-16-be')
+                      out += ''.join('\\u' + encoded[i:i+2].hex() for i in range(0, len(encoded), 2))
+                  else:
+                      out += char
+              return out
+
+          properties = {
+              'storeFile': str(keystore),
+              'storePassword': os.environ['ANDROID_KEYSTORE_PASSWORD'],
+              'keyAlias': os.environ['ANDROID_KEY_ALIAS'],
+              'keyPassword': os.environ['ANDROID_KEY_PASSWORD'],
+          }
+          config = Path('client/android/key.properties')
+          config.write_text(''.join(f'{key}={escape(value)}\n' for key, value in properties.items()))
+          config.chmod(0o600)
+          PY
+
+      - name: Install dependencies
+        working-directory: client
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check Android update asset compatibility
+        working-directory: client
+        run: flutter test --no-pub test/update_asset_test.dart
+
+      - name: Build signed per-ABI APKs
+        working-directory: client
+        run: |
+          flutter build apk --release --split-per-abi \
+            --build-name="$APP_VERSION" \
+            --build-number="$APP_BUILD_NUMBER" \
+            --dart-define="UPDATE_GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "client/build/app/outputs/flutter-apk/app-$abi-release.apk" dist/
+          done
+          cd dist
+          for apk in *.apk; do
+            sha256sum "$apk" > "$apk.sha256"
+          done
+          # Record actual per-device download sizes, not the combined artifact size.
+          ls -lh *.apk
+          {
+            echo '### Android APK sizes (download only your device ABI)'
+            echo '| APK | MiB |'
+            echo '| --- | ---: |'
+            for apk in *.apk; do
+              bytes=$(stat -c %s "$apk")
+              awk -v name="$apk" -v bytes="$bytes" 'BEGIN {printf "| %s | %.2f |\n", name, bytes/1048576}'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release-${{ env.APP_VERSION }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" client/android/key.properties
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: android-release-*
+          merge-multiple: true
+          path: dist
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          # Another platform can create this release concurrently. Recheck if
+          # creation loses the race, then upload only the Android assets.
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes || gh release view "$RELEASE_TAG" > /dev/null
+          fi
+          gh release upload "$RELEASE_TAG" dist/* --clobber

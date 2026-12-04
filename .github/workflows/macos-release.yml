@@ -1,0 +1,141 @@
+name: macOS Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'DMG version, e.g. 0.2.1 (manual runs upload artifacts only)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Explicit OS labels, not macos-latest. Validate the host below too.
+          - runner: macos-15
+            arch: arm64
+            native_arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+            native_arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Validate host and prepare public configuration
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          EXPECTED_ARCH: ${{ matrix.native_arch }}
+        run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          version="$RELEASE_VERSION"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then version="${GITHUB_REF_NAME#v}"; fi
+          python3 -m unittest discover -s client/tool -p 'test_build_macos_dmg.py'
+          python3 client/tool/build_macos_dmg.py prepare --version "$version" --build-number "$((1000 + GITHUB_RUN_NUMBER))"
+          xcodebuild -version
+          gem install cocoapods --version 1.16.2 --no-document
+          pod --version
+          flutter config --enable-macos-desktop
+          flutter doctor -v
+
+      - name: Install dependencies
+        working-directory: client
+        run: flutter pub get --enforce-lockfile
+
+      - name: Check macOS update asset compatibility
+        working-directory: client
+        run: flutter test --no-pub test/update_asset_test.dart
+
+      - name: Configure Flutter Release and CocoaPods
+        working-directory: client
+        run: |
+          flutter build macos --release --config-only --no-pub \
+            --build-name="$APP_VERSION" --build-number="$APP_BUILD_NUMBER" \
+            --dart-define="UPDATE_GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
+
+      - name: Build native Release without a Developer ID certificate
+        working-directory: client
+        env:
+          TARGET_ARCH: ${{ matrix.native_arch }}
+        run: |
+          # Direct xcodebuild preserves the project's sandbox entitlements;
+          # Flutter's normal CI build can substitute disabled-sandbox entitlements.
+          xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner \
+            -configuration Release -derivedDataPath build/macos \
+            -destination 'generic/platform=macOS' \
+            ARCHS="$TARGET_ARCH" ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Validate native libraries, ad-hoc sign and smoke test DMG
+        env:
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, 'client/tool')
+          from build_macos_dmg import package
+          apps = list(Path('client/build/macos/Build/Products/Release').glob('*.app'))
+          if len(apps) != 1:
+              raise SystemExit('Expected exactly one Release .app')
+          package(apps[0], os.environ['PACKAGE_ARCH'], os.environ['APP_VERSION'],
+                  int(os.environ['APP_BUILD_NUMBER']), Path('dist/macos'))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-${{ matrix.arch }}-${{ env.APP_VERSION }}
+          path: dist/macos/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-release-*
+          merge-multiple: true
+          path: dist
+      - name: Publish DMGs to shared GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes || gh release view "$RELEASE_TAG" > /dev/null
+          fi
+          gh release upload "$RELEASE_TAG" dist/* --clobber
