@@ -5,14 +5,13 @@ services:
       - "18473:18473"
     volumes:
       - /music:/music:ro
+      - transcode-cache:/var/cache/music-transcode
     env_file:
       - .env
     environment:
       MUSIC_ROOT: /music
-    networks:
-      - default
-      - mysql_default
+      TRANSCODE_CACHE_DIR: /var/cache/music-transcode
+      TRANSCODE_CACHE_MAX_BYTES: ${TRANSCODE_CACHE_MAX_BYTES:-10737418240}
 
-networks:
-  mysql_default:
-    external: true
+volumes:
+  transcode-cache:

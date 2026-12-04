@@ -57,8 +57,13 @@ class AccountEntry extends ConsumerWidget {
 }
 
 class AccountRailFooter extends ConsumerWidget {
-  const AccountRailFooter({super.key, required this.onLogin});
-  final VoidCallback onLogin;
+  const AccountRailFooter({
+    super.key,
+    required this.onOpen,
+    this.selected = false,
+  });
+  final VoidCallback onOpen;
+  final bool selected;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -76,17 +81,24 @@ class AccountRailFooter extends ConsumerWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (account == null)
-                IconButton(
-                  tooltip: '登录',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: access != null && !switching ? onLogin : null,
-                  icon: Icon(Icons.person_outline, color: color),
-                )
-              else
-                Icon(Icons.person, color: color),
+              IconButton(
+                tooltip: '我的',
+                onPressed: onOpen,
+                isSelected: selected,
+                style: IconButton.styleFrom(
+                  backgroundColor: selected
+                      ? Theme.of(context).colorScheme.secondaryContainer
+                      : null,
+                  foregroundColor: selected
+                      ? Theme.of(context).colorScheme.onSecondaryContainer
+                      : color,
+                ),
+                icon: Icon(
+                  account == null ? Icons.person_outline : Icons.person,
+                ),
+              ),
               Text(
-                account?.username ?? '游客',
+                switching ? '正在切换账号' : account?.username ?? '游客',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.labelSmall,

@@ -9,15 +9,20 @@ import 'package:music_client/search/library_search_controller.dart';
 import 'package:music_client/api/library_search_repository.dart';
 import 'package:music_client/api/library_client.dart';
 import 'package:music_client/widgets/library_page.dart';
+import 'package:music_client/widgets/batch_track_selection.dart';
 
 class _BrowserRepository extends LibraryBrowserRepository {
   _BrowserRepository() : super(client: LibraryClient()) {
     addTearDown(client.close);
   }
   List<LibraryEntry> entries = const [];
+  final directories = <String, List<LibraryEntry>>{};
+  bool fail = false;
   @override
-  Future<LibraryPage> fetch(Uri base, LibraryPath path) async =>
-      LibraryPage(path: path, entries: entries);
+  Future<LibraryPage> fetch(Uri base, LibraryPath path) async {
+    if (fail) throw StateError('offline');
+    return LibraryPage(path: path, entries: directories[path.value] ?? entries);
+  }
 }
 
 class _SearchRepository extends LibrarySearchRepository {
@@ -55,6 +60,8 @@ void main() {
   late int upCount;
   late int parentBuilds;
   late int siblingBuilds;
+  late List<List<String>> downloaded;
+  late List<List<String>> added;
 
   setUp(() {
     input = TextEditingController();
@@ -67,6 +74,8 @@ void main() {
     upCount = 0;
     parentBuilds = 0;
     siblingBuilds = 0;
+    downloaded = [];
+    added = [];
     container = ProviderContainer(
       overrides: [
         libraryBrowserRepositoryProvider.overrideWithValue(browser),
@@ -82,12 +91,17 @@ void main() {
       onOpenDirectory: opened.add,
       onOpenSearchDirectory: searchedDirectories.add,
       onUp: () => upCount++,
-      trackRowBuilder: (_, entry, files) => ListTile(
-        title: Text(entry.name),
-        onTap: () {
-          played = entry.path.value;
-          playedFiles = files;
-        },
+      onBatchDownload: (ids) async => downloaded.add(ids),
+      onBatchAddToPlaylist: (ids) async => added.add(ids),
+      trackRowBuilder: (_, entry, files) => BatchSelectableTrack(
+        id: entry.path.value,
+        child: ListTile(
+          title: Text(entry.name),
+          onTap: () {
+            played = entry.path.value;
+            playedFiles = files;
+          },
+        ),
       ),
     );
   });
@@ -119,6 +133,160 @@ void main() {
           ),
         ),
       );
+
+  for (final searching in [false, true]) {
+    testWidgets('mixed batch selection resolves folders (search: $searching)', (
+      tester,
+    ) async {
+      const folder = LibraryEntry(
+        name: 'album',
+        path: LibraryPath('album'),
+        kind: EntryKind.dir,
+      );
+      const song = LibraryEntry(
+        name: 'a.mp3',
+        path: LibraryPath('album/a.mp3'),
+        kind: EntryKind.file,
+      );
+      const nested = LibraryEntry(
+        name: 'disc',
+        path: LibraryPath('album/disc'),
+        kind: EntryKind.dir,
+      );
+      const nestedSong = LibraryEntry(
+        name: 'b.mp3',
+        path: LibraryPath('album/disc/b.mp3'),
+        kind: EntryKind.file,
+      );
+      browser.entries = [folder, song];
+      browser.directories['album'] = [song, nested];
+      browser.directories['album/disc'] = [nestedSong];
+      search.hits = [
+        for (final entry in [folder, song])
+          LibraryHit(name: entry.name, path: entry.path, kind: entry.kind),
+      ];
+      await container.read(libraryBrowserProvider.notifier).load();
+      await mount(tester);
+      if (searching) {
+        await tester.enterText(find.byType(TextField), 'album');
+        await tester.pump(librarySearchDebounce);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text('批量'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('batch-track-album')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('batch-track-album/a.mp3')));
+      await tester.pump();
+      expect(find.text('全选 | 已选中 2 项'), findsOneWidget);
+      expect(opened, isEmpty);
+      expect(searchedDirectories, isEmpty);
+      expect(played, isNull);
+      await tester.tap(find.text('下载'));
+      await tester.pumpAndSettle();
+      expect(downloaded.single, ['album/a.mp3', 'album/disc/b.mp3']);
+      await tester.tap(find.text('添加歌单'));
+      await tester.pumpAndSettle();
+      expect(added.single, downloaded.single);
+      browser.fail = true;
+      await tester.tap(find.text('下载'));
+      await tester.pumpAndSettle();
+      expect(downloaded, hasLength(1));
+      expect(find.text('部分操作未完成，请重试'), findsOneWidget);
+      expect(find.text('全选 | 已选中 2 项'), findsOneWidget);
+    });
+  }
+
+  testWidgets('empty folders can be selected and do not invoke actions', (
+    tester,
+  ) async {
+    browser.entries = const [
+      LibraryEntry(
+        name: 'empty',
+        path: LibraryPath('empty'),
+        kind: EntryKind.dir,
+      ),
+    ];
+    browser.directories['empty'] = [];
+    await container.read(libraryBrowserProvider.notifier).load();
+    await mount(tester);
+    await tester.tap(find.text('批量'));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('batch-select-all')));
+    await tester.pump();
+    expect(find.text('全选 | 已选中 1 项'), findsOneWidget);
+    await tester.tap(find.text('下载'));
+    await tester.pumpAndSettle();
+    expect(downloaded, isEmpty);
+    expect(find.text('所选项目中没有歌曲'), findsOneWidget);
+  });
+
+  testWidgets('refresh reloads the current directory without navigating', (
+    tester,
+  ) async {
+    await container
+        .read(libraryBrowserProvider.notifier)
+        .load(path: const LibraryPath('album'));
+    await mount(tester);
+    browser.entries = const [
+      LibraryEntry(
+        name: 'new.mp3',
+        path: LibraryPath('album/new.mp3'),
+        kind: EntryKind.file,
+      ),
+    ];
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(find.text('new.mp3'), findsOneWidget);
+    expect(container.read(libraryBrowserProvider).path.value, 'album');
+    expect(parentBuilds, 1);
+    expect(siblingBuilds, 1);
+  });
+
+  testWidgets('pull-to-refresh works from empty and error states', (
+    tester,
+  ) async {
+    await container.read(libraryBrowserProvider.notifier).load();
+    await mount(tester);
+    for (final failed in [false, true]) {
+      if (failed) {
+        container.read(libraryBrowserProvider.notifier).fail('无法连接');
+        await tester.pump();
+      }
+      browser.entries = const [
+        LibraryEntry(
+          name: 'new.mp3',
+          path: LibraryPath('new.mp3'),
+          kind: EntryKind.file,
+        ),
+      ];
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, 350));
+      await tester.pumpAndSettle();
+      expect(find.text('new.mp3'), findsOneWidget);
+      expect(container.read(libraryBrowserProvider).error, isNull);
+    }
+  });
+
+  testWidgets('refresh updates search results and preserves the query', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tester.enterText(find.byType(TextField), 'new');
+    await tester.pump(librarySearchDebounce);
+    await tester.pumpAndSettle();
+    search.hits = const [
+      LibraryHit(
+        name: 'new.mp3',
+        path: LibraryPath('new.mp3'),
+        kind: EntryKind.file,
+      ),
+    ];
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+    expect(find.text('new.mp3'), findsOneWidget);
+    expect(input.text, 'new');
+    expect(container.read(librarySearchProvider).query, 'new');
+  });
 
   testWidgets('renders loading, errors and empty directories locally', (
     tester,

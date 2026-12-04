@@ -51,6 +51,28 @@ void main() {
     expect(prefs.getString('session_token'), 'new-token');
   });
 
+  test('media namespace preserves legacy files but isolates other servers across restarts', () async {
+    SharedPreferences.setMockInitialValues({
+      'session_server_url': 'http://old.example.com',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final old = Uri.parse('http://old.example.com');
+    final next = Uri.parse('http://next.example.com');
+    final namespace = await ServerSettings.mediaNamespace(prefs, next);
+    expect(namespace, matches(RegExp(r'^[a-f0-9]{64}$')));
+    await ServerSettings.prepareAccess(prefs, next);
+    await prefs.reload();
+    expect(await ServerSettings.mediaNamespace(prefs, next), namespace);
+    expect(await ServerSettings.mediaNamespace(prefs, old), '');
+    expect(
+      await ServerSettings.mediaNamespace(
+        prefs,
+        Uri.parse('http://third.example.com'),
+      ),
+      isNot(namespace),
+    );
+  });
+
   test('rejects credentials, paths, parameters and invalid schemes', () {
     for (final raw in [
       '',

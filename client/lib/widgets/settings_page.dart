@@ -3,8 +3,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../catalog/catalog_controller.dart';
 import '../domain/sleep_timer.dart';
+import '../domain/stream_quality.dart';
 import '../settings/app_settings.dart';
 import '../update/update_tile.dart';
+import 'confirm_action_dialog.dart';
 import 'sleep_timer_controls.dart';
 
 class SettingsPage extends ConsumerWidget {
@@ -41,6 +43,9 @@ class SettingsPage extends ConsumerWidget {
     final closeToTray = ref.watch(
       appSettingsProvider.select((state) => state.closeToTray),
     );
+    final quality = ref.watch(
+      appSettingsProvider.select((state) => state.streamQuality),
+    );
     return ListView(
       children: [
         ListTile(
@@ -60,7 +65,23 @@ class SettingsPage extends ConsumerWidget {
             leading: const Icon(Icons.logout),
             title: const Text('退出登录'),
             enabled: !switching,
-            onTap: switching ? null : onLogout,
+            onTap: switching
+                ? null
+                : () async {
+                    final account = access!.account!;
+                    final confirmed = await confirmAction(
+                      context,
+                      title: '退出登录',
+                      message: '确定退出「${account.username}」的登录吗？退出后将回到游客模式。',
+                      confirmLabel: '退出登录',
+                    );
+                    if (!context.mounted || !confirmed) return;
+                    final current = ref.read(accountCatalogProvider);
+                    if (!current.switching &&
+                        current.access?.account == account) {
+                      onLogout();
+                    }
+                  },
           ),
         const Divider(height: 1),
         if (traySupported) ...[
@@ -89,6 +110,39 @@ class SettingsPage extends ConsumerWidget {
             ),
           ),
         ],
+        const ListTile(
+          leading: Icon(Icons.high_quality_outlined),
+          title: Text('在线播放音质'),
+          subtitle: Text('下次从列表开始播放时生效，不中断当前播放。下载及已有本地文件保持原音质；首次转码可能需要等待。'),
+        ),
+        RadioGroup<StreamQuality>(
+          groupValue: quality,
+          onChanged: (value) async {
+            if (value == null) return;
+            try {
+              await ref
+                  .read(appSettingsProvider.notifier)
+                  .setStreamQuality(value);
+            } catch (_) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('音质已更改，但无法保存设置')));
+              }
+            }
+          },
+          child: Column(
+            children: [
+              for (final value in StreamQuality.values)
+                RadioListTile<StreamQuality>(
+                  title: Text(value.label),
+                  subtitle: Text(value.description),
+                  value: value,
+                ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
         SleepTimerControls(
           sleep: sleep,
           onCancel: onCancelSleep,

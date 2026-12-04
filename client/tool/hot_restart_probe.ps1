@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$clientDir = 'C:\Users\ware\Desktop\music-agent\client'
-$flutter = 'D:\flutter\bin\flutter.bat'
+$clientDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$flutter = (Get-Command flutter.bat -ErrorAction Stop).Source
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $flutter

@@ -40,6 +40,9 @@ func (s *mysqlStore) Close() error {
 }
 
 func migrateMySQL(ctx context.Context, db *sql.DB) error {
+	if err := createLibraryOrderTable(ctx, db); err != nil {
+		return fmt.Errorf("mysql migrate library order: %w", err)
+	}
 	if err := createAccountTables(ctx, db); err != nil {
 		return err
 	}

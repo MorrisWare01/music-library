@@ -71,6 +71,22 @@ class DownloadController extends Notifier<DownloadState> {
     return const DownloadState();
   }
 
+  /// Stop accepting work before cancelling and draining every writer. Completed
+  /// files remain on disk; partial tasks cannot publish into the next server.
+  Future<void> disconnect() async {
+    _base = null;
+    final jobs = _jobs.values.toList();
+    for (final job in jobs) {
+      job.cancelled = true;
+      job.client.close(force: true);
+    }
+    await Future.wait(jobs.map((job) => job.done.future));
+    while (_removing.isNotEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    if (ref.mounted) state = const DownloadState();
+  }
+
   void configure(
     Uri? base,
     DownloadStorage storage,

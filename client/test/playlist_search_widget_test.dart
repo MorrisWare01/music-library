@@ -107,8 +107,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('批量'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('全选'));
+      await tester.tap(find.byKey(const ValueKey('batch-select-all')));
       await tester.pump();
+      await tester.ensureVisible(find.text('添加歌单'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('添加歌单'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -128,7 +130,8 @@ void main() {
         'intro.mp3',
         'Night.mp3',
       ]);
-      expect(find.text('批量操作'), findsOneWidget);
+      expect(find.text('退出批量'), findsOneWidget);
+      expect(find.text('全选 | 已选中 2 首'), findsOneWidget);
       // Adding the same selection again must not duplicate or toggle tracks.
       await tester.tap(find.text('添加歌单'));
       await tester.pump();
@@ -176,14 +179,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('批量'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('全选'));
+    await tester.tap(find.byKey(const ValueKey('batch-select-all')));
     await tester.pump();
-    expect(
-      tester
-          .widget<FilledButton>(find.widgetWithText(FilledButton, '下载'))
-          .onPressed,
-      isNull,
-    );
+    // Unsupported actions are hidden, rather than showing a disabled download.
+    expect(find.widgetWithText(TextButton, '下载'), findsNothing);
+    await tester.ensureVisible(find.text('添加歌单'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('添加歌单'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));

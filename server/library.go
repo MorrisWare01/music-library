@@ -47,8 +47,9 @@ type libraryList struct {
 }
 
 type libraryHandler struct {
-	root  string
-	store libraryStore
+	root       string
+	store      libraryStore
+	transcodes *transcodeCache
 }
 
 func newLibraryHandler(root string, store libraryStore) http.Handler {
@@ -62,6 +63,9 @@ func (h *libraryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch decoded {
+	case "/v1/library-order":
+		h.serveLibraryOrder(w, r)
+		return
 	case "/v1/state":
 		h.serveState(w, r)
 		return
@@ -175,6 +179,11 @@ func searchEntries(root, query string) ([]libraryEntry, error) {
 }
 
 func (h *libraryHandler) serveAudio(w http.ResponseWriter, r *http.Request, raw string) {
+	quality := r.URL.Query().Get("quality")
+	if quality != "" && quality != "original" && quality != "aac128" && quality != "aac256" {
+		http.Error(w, "invalid quality", http.StatusBadRequest)
+		return
+	}
 	rel, err := parseRel(raw)
 	if err != nil {
 		http.Error(w, "bad path", http.StatusBadRequest)
@@ -206,6 +215,10 @@ func (h *libraryHandler) serveAudio(w http.ResponseWriter, r *http.Request, raw 
 	}
 	if !info.Mode().IsRegular() {
 		http.NotFound(w, r)
+		return
+	}
+	if quality == "aac128" || quality == "aac256" {
+		h.serveTranscoded(w, r, full, quality, info)
 		return
 	}
 	w.Header().Set("Accept-Ranges", "bytes")

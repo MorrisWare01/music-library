@@ -7,11 +7,11 @@ class ServerAddressDialog extends StatefulWidget {
   const ServerAddressDialog({
     super.key,
     this.initialAddress,
-    this.restartRequired = false,
+    this.reconnectRequired = false,
   });
 
   final String? initialAddress;
-  final bool restartRequired;
+  final bool reconnectRequired;
 
   @override
   State<ServerAddressDialog> createState() => _ServerAddressDialogState();
@@ -59,8 +59,8 @@ class _ServerAddressDialogState extends State<ServerAddressDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('请填写你自己的音乐服务端地址。地址仅保存在本机，应用不会提供默认服务器。'),
-            if (widget.restartRequired)
-              const Text('保存后请完全退出并重新打开应用，当前播放和下载仍使用原服务器。'),
+            if (widget.reconnectRequired)
+              const Text('确认后将停止当前播放和下载，自动重新连接新服务器。旧服务器的登录状态会清除，本地音乐和已下载文件保留。'),
             const SizedBox(height: 16),
             TextField(
               controller: _controller,
@@ -84,7 +84,13 @@ class _ServerAddressDialogState extends State<ServerAddressDialog> {
         ),
         FilledButton(
           onPressed: _saving ? null : _save,
-          child: Text(_saving ? '保存中…' : '保存'),
+          child: Text(
+            _saving
+                ? '保存中…'
+                : widget.reconnectRequired
+                ? '确认并重新连接'
+                : '保存',
+          ),
         ),
       ],
     ),

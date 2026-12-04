@@ -187,6 +187,19 @@ class AccountCatalogController extends Notifier<AccountCatalogState> {
     return result;
   }
 
+  /// Invalidate startup/account responses, then drain writes captured with the
+  /// old identity before clearing persisted credentials for a server switch.
+  Future<void> disconnect() async {
+    ++_revision;
+    state = AccountCatalogState(
+      access: state.access,
+      local: state.local,
+      switching: true,
+    );
+    await Future.wait<void>([_pending, _localPending, _sessionWrites]);
+    if (ref.mounted) state = const AccountCatalogState();
+  }
+
   int _revision = 0;
   Future<void> _sessionWrites = Future<void>.value();
 

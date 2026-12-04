@@ -20,7 +20,7 @@ void main() {
   test('download destination stays under the library folder in Music', () {
     expect(
       downloadDestination('/Music', 'a/b.mp3'),
-      p.join('/Music', downloadLibraryDirName, 'a', 'b.mp3'),
+      p.normalize(p.join('/Music', downloadLibraryDirName, 'a', 'b.mp3')),
     );
     expect(downloadDestination('/docs', '../etc/passwd'), isNull);
     expect(downloadDestination('/docs', '/etc/passwd'), isNull);
@@ -32,7 +32,7 @@ void main() {
     const music = '/Users/test/Music';
     expect(
       downloadLibraryRoot(music, directoryName: macOSDownloadDirName),
-      p.join(music, '音乐库'),
+      p.normalize(p.join(music, '音乐库')),
     );
     expect(
       downloadDestination(
@@ -40,7 +40,7 @@ void main() {
         'album/track.mp3',
         directoryName: macOSDownloadDirName,
       ),
-      p.join(music, '音乐库', 'album', 'track.mp3'),
+      p.normalize(p.join(music, '音乐库', 'album', 'track.mp3')),
     );
     expect(
       downloadDestination(
@@ -55,7 +55,7 @@ void main() {
   test('playback cache destination stays under .playback-cache', () {
     expect(
       playbackCacheDestination('/docs', 'a/b.mp3'),
-      p.join('/docs', 'music', '.playback-cache', 'a', 'b.mp3'),
+      p.normalize(p.join('/docs', 'music', '.playback-cache', 'a', 'b.mp3')),
     );
     expect(playbackCacheDestination('/docs', '../etc/passwd'), isNull);
   });

@@ -67,6 +67,16 @@ class LibrarySearchController extends Notifier<LibrarySearchState> {
     });
   }
 
+  /// Re-run the active query immediately, bypassing the typing debounce.
+  Future<void> refresh({required Uri? base}) async {
+    _debounce?.cancel();
+    final generation = ++_generation;
+    final query = state.query;
+    if (query.isEmpty) return;
+    state = LibrarySearchState(query: query, hits: state.hits, loading: true);
+    await _run(base, query, generation);
+  }
+
   void clear() => search('', base: null);
 
   bool _isCurrent(int generation) => ref.mounted && generation == _generation;

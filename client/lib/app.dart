@@ -38,6 +38,7 @@ import 'desktop/dev_restart.dart';
 import 'desktop/tray_scope.dart';
 import 'catalog/catalog_controller.dart';
 import 'library/library_browser_controller.dart';
+import 'library/library_order_controller.dart';
 import 'search/library_search_controller.dart';
 import 'settings/app_settings.dart';
 import 'settings/server_settings.dart';
@@ -46,6 +47,7 @@ import 'widgets/settings_page.dart';
 import 'widgets/sleep_timer_controls.dart';
 import 'widgets/account_entry.dart';
 import 'widgets/account_dialog.dart';
+import 'widgets/confirm_action_dialog.dart';
 import 'session/now_playing.dart';
 import 'session/playback_session.dart';
 import 'session/playback_coordinator.dart';
@@ -72,18 +74,9 @@ const _audioGroup = XTypeGroup(
 // Keep this group MIME-only with a single entry. file_selector_android uses
 // */* plus EXTRA_MIME_TYPES for multiple entries (including converted
 // extensions), which some document providers do not filter correctly.
-const _androidAudioGroup = XTypeGroup(
-  label: '音频',
-  mimeTypes: ['audio/*'],
-);
+const _androidAudioGroup = XTypeGroup(label: '音频', mimeTypes: ['audio/*']);
 
-enum TrackListScope {
-  browse,
-  libraryPlaylist,
-  likes,
-  localPlaylist,
-  queue,
-}
+enum TrackListScope { browse, libraryPlaylist, likes, localPlaylist, queue }
 
 sealed class _PlayingListSource {
   const _PlayingListSource();
@@ -154,7 +147,8 @@ class MusicHome extends ConsumerStatefulWidget {
 class _MusicHomeState extends ConsumerState<MusicHome> {
   late final PlaybackTuning _playbackTuning =
       widget.playbackTuning ?? PlaybackTuning.defaults;
-  late final PlaybackEngine _engine = widget.engine ??
+  late final PlaybackEngine _engine =
+      widget.engine ??
       MediaKitEngine(tuning: _playbackTuning, onDiagnostic: _recordDiagnostic);
   late final PlaybackSession _session =
       widget.session ?? SystemPlaybackSession();
@@ -172,13 +166,21 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
 
   Uri? _base;
   Uri? _savedServer;
+  String _mediaNamespace = '';
+  String get _sessionPlaybackKey => scopedPreferenceKey(
+    _mediaNamespace.isEmpty
+        ? sessionPlaybackPrefKey
+        : '${sessionPlaybackPrefKey}_$_mediaNamespace',
+    _access?.account,
+  );
   String? _docsDir;
   UserDownloadStore? _userDownloads;
   LibraryBrowserController get _libraryBrowser =>
       ref.read(libraryBrowserProvider.notifier);
   LibraryPath get _path => ref.read(libraryBrowserProvider).path;
   LibraryPage? get _page => ref.read(libraryBrowserProvider).page;
-  PlaybackStateController get _playbackState => ref.read(playbackStateProvider.notifier);
+  PlaybackStateController get _playbackState =>
+      ref.read(playbackStateProvider.notifier);
   QueueState get _queue => ref.read(playbackStateProvider).queue;
   set _queue(QueueState value) => _playbackState.setQueue(value);
   AppSection _section = AppSection.playlists;
@@ -202,7 +204,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   bool _restoringSessionPlayback = false;
   Timer? _playbackSaveTimer;
   AppLifecycleListener? _playbackLifecycle;
-  String? get _playbackPositionPath => ref.read(playbackStateProvider).positionPath;
+  String? get _playbackPositionPath =>
+      ref.read(playbackStateProvider).positionPath;
   final TextEditingController _librarySearch = TextEditingController();
   final TextEditingController _playlistSearch = TextEditingController();
   final Map<(bool, String), TextEditingController> _playlistDetailSearches = {};
@@ -213,14 +216,18 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         : (false, _openPlaylistId!);
     return _playlistDetailSearches.putIfAbsent(key, TextEditingController.new);
   }
+
   final Map<String, String> _localFiles = {};
-  DownloadController get _downloadService => ref.read(downloadProvider.notifier);
-  Map<String, DownloadStatus> get _downloads => ref.read(downloadProvider).statuses;
+  DownloadController get _downloadService =>
+      ref.read(downloadProvider.notifier);
+  Map<String, DownloadStatus> get _downloads =>
+      ref.read(downloadProvider).statuses;
   List<String> get _downloadOrder => ref.read(downloadProvider).order;
   Map<String, String> get _downloadTitles => ref.read(downloadProvider).titles;
   double get _playbackVolume => ref.read(appSettingsProvider).volume;
   Duration get _playbackPosition => ref.read(playbackStateProvider).position;
   bool get _switching => ref.read(accountCatalogProvider).switching;
+  bool _reconnecting = false;
   int _bootGen = 0;
   Timer? _startupDeadline;
   Completer<void>? _startupCancelled;
@@ -302,7 +309,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     final permission = await _playbackCoordinator.start(
       onSnapshot: _onEngine,
       onCommand: _onSessionCommand,
-      onError: (error, stack) => debugPrint('Playback bridge failed: $error\n$stack'),
+      onError: (error, stack) =>
+          debugPrint('Playback bridge failed: $error\n$stack'),
     );
     if (permission != SessionPermission.denied || !mounted) {
       return;
@@ -359,9 +367,13 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     super.dispose();
   }
 
-  Future<void> _closePlaybackCoordinator({bool preserveNativeResources = false}) async {
+  Future<void> _closePlaybackCoordinator({
+    bool preserveNativeResources = false,
+  }) async {
     try {
-      await _playbackCoordinator.close(preserveNativeResources: preserveNativeResources);
+      await _playbackCoordinator.close(
+        preserveNativeResources: preserveNativeResources,
+      );
     } catch (error, stack) {
       debugPrint('Playback release failed: $error\n$stack');
     }
@@ -378,11 +390,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
           if (LibraryPath.tryParse(key) case final LibraryPath path)
             if (isLibraryTrack(path)) path,
     ]..sort((a, b) => a.value.compareTo(b.value));
-    return Playlist(
-      id: _downloadedPlaylistId,
-      name: '已下载',
-      tracks: paths,
-    );
+    return Playlist(id: _downloadedPlaylistId, name: '已下载', tracks: paths);
   }
 
   Playlist? _playlistById(String id) {
@@ -402,11 +410,13 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     _diagnostics?.sample(snapshot);
     _playbackCache?.setBuffering(
       _prefetchPolicy.shouldYield(snapshot),
-      headroom: snapshot.bufferedUntil == null ? null :
-          snapshot.bufferedUntil! - snapshot.position,
+      headroom: snapshot.bufferedUntil == null
+          ? null
+          : snapshot.bufferedUntil! - snapshot.position,
     );
     final track = snapshot.track;
-    if (track != null && track.source is LocalSource &&
+    if (track != null &&
+        track.source is LocalSource &&
         snapshot.phase == PlaybackPhase.playing &&
         !_hasUserDownload(track.relativePath.value)) {
       _playbackCache?.touch(track.relativePath.value);
@@ -414,7 +424,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     final effects = _playbackState.applySnapshot(snapshot);
     if (effects.persist) _schedulePersistSessionPlayback();
     if (effects.revealQueue && _viewingQueue) _scheduleRevealQueue();
-    if (effects.refreshCache || snapshot.track == null) _schedulePlaybackCache();
+    if (effects.refreshCache || snapshot.track == null)
+      _schedulePlaybackCache();
     if (effects.syncTray) DesktopTray.syncPlayback();
   }
 
@@ -428,7 +439,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     if (cancelled != null && !cancelled.isCompleted) cancelled.complete();
   }
 
-  Future<void> _boot() async {
+  Future<void> _boot({bool restorePlayback = true}) async {
     final gen = ++_bootGen;
     _cancelStartup();
     final cancelled = Completer<void>();
@@ -443,7 +454,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       // Future.timeout. Late initialization keeps its error listener and
       // cannot publish UI state after its generation has been invalidated.
       await Future.any<void>([
-        _initialize(gen),
+        _initialize(gen, restorePlayback: restorePlayback),
         expired.future,
         cancelled.future,
       ]);
@@ -454,11 +465,13 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       }
       // Invalidate the timed-out startup so late work cannot publish UI state.
       ++_bootGen;
-      _libraryBrowser.fail(error is TimeoutException
-          ? '初始化超时（$_startupStage），请检查网络或权限后重启应用'
-          : error is FileSystemException
-              ? '无法访问本地音乐目录，请检查目录权限并重启应用'
-              : '初始化失败（$_startupStage），请重启应用并查看日志');
+      _libraryBrowser.fail(
+        error is TimeoutException
+            ? '初始化超时（$_startupStage），请检查网络或权限后重启应用'
+            : error is FileSystemException
+            ? '无法访问本地音乐目录，请检查目录权限并重启应用'
+            : '初始化失败（$_startupStage），请重启应用并查看日志',
+      );
     } finally {
       deadline.cancel();
       if (identical(_startupDeadline, deadline)) {
@@ -472,20 +485,76 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }
 
   Future<void> _configureServer({bool initial = false}) async {
+    if (_reconnecting || _switching) return;
     final server = await showDialog<Uri>(
       context: context,
       barrierDismissible: false,
       builder: (_) => ServerAddressDialog(
         initialAddress: (_savedServer ?? _base)?.toString(),
-        restartRequired: !initial,
+        reconnectRequired: !initial,
       ),
     );
     if (!mounted || server == null) return;
     setState(() => _savedServer = server);
     if (initial) {
       await _boot();
-    } else {
-      _snack('服务器地址已保存，请完全退出并重新打开应用后生效');
+    } else if (server != _base || ref.read(libraryBrowserProvider).error != null) {
+      await _reconnectServer();
+    }
+  }
+
+  Future<void> _reconnectServer() async {
+    setState(() => _reconnecting = true);
+    ++_bootGen;
+    _cancelStartup();
+    _base = null;
+    _playbackCache?.dispose();
+    _playbackCache = null;
+    _libraryBrowser.configure(null);
+    ref.read(librarySearchProvider.notifier).clear();
+    _librarySearch.clear();
+    _playlistSearch.clear();
+    for (final controller in _playlistDetailSearches.values) {
+      controller.clear();
+    }
+    try {
+      await Future.wait<void>([
+        _engine.setQueue(const [], 0),
+        _downloadService.disconnect(),
+        _catalog.disconnect(),
+      ]);
+      if (!mounted) return;
+      ref.invalidate(libraryClientProvider);
+      _localFiles.clear();
+      _applyPlayingListSource(null, persist: false);
+      setState(() {
+        _queue = QueueState(
+          items: const [],
+          index: 0,
+          phase: PlaybackPhase.idle,
+          mode: _queue.mode,
+        );
+        _openPlaylistId = null;
+        _openLocalId = null;
+        _viewingQueue = false;
+        _mobilePlayerOpen = false;
+        _mobileQueueOpen = false;
+      });
+      await _boot(restorePlayback: false);
+      if (mounted) {
+        _snack(
+          ref.read(libraryBrowserProvider).error == null
+              ? '已重新连接服务器'
+              : '服务器连接失败，请检查地址或网络后重试',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        _libraryBrowser.fail('重新连接失败，请检查服务器地址后重试');
+        _snack('重新连接失败，请重试');
+      }
+    } finally {
+      if (mounted) setState(() => _reconnecting = false);
     }
   }
 
@@ -494,7 +563,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     debugPrint('Startup: $stage');
   }
 
-  Future<void> _initialize(int gen) async {
+  Future<void> _initialize(int gen, {bool restorePlayback = true}) async {
     _startupStep('读取本地设置');
     final prefs = await SharedPreferences.getInstance();
     if (!_bootAlive(gen)) return;
@@ -504,9 +573,16 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     final mode = playbackModeFromName(prefs.getString(_modeKey));
     _startupStep('扫描本地音乐');
     final docs = await getApplicationDocumentsDirectory();
-    final userDownloads = await UserDownloadStore.open(docs.path);
-    final downloadedAudio = await userDownloads.scanPlayablePaths();
     final base = ServerSettings.read(prefs);
+    final namespace = await ServerSettings.mediaNamespace(prefs, base);
+    final mediaDocs = namespace.isEmpty
+        ? docs.path
+        : p.join(docs.path, 'servers', namespace);
+    final userDownloads = await UserDownloadStore.open(
+      mediaDocs,
+      namespace: namespace,
+    );
+    final downloadedAudio = await userDownloads.scanPlayablePaths();
     final error = base == null ? '尚未配置服务器，请在设置中填写服务器地址' : null;
     if (!_bootAlive(gen)) return;
     _startupStep('读取账号和歌单');
@@ -529,10 +605,10 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       return;
     }
     _diagnostics = diagnostics;
-    final cachedAudio = await PlaybackCacheCoordinator.scanIndex(docs.path);
+    final cachedAudio = await PlaybackCacheCoordinator.scanIndex(mediaDocs);
     if (!_bootAlive(gen)) return;
     _playbackCache = PlaybackCacheCoordinator(
-      documentsDir: docs.path,
+      documentsDir: mediaDocs,
       onReady: _onPlaybackCacheReady,
       onEvicted: _onPlaybackCacheEvicted,
       onDiagnostic: _recordDiagnostic,
@@ -550,6 +626,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         _localFiles.putIfAbsent(entry.key, () => entry.value);
       }
       _base = base;
+      _mediaNamespace = namespace;
       _savedServer = base;
       _queue = QueueState(
         items: const [],
@@ -559,7 +636,11 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       );
     });
 
-    _downloadService.configure(base, UserDownloadStorage(userDownloads), downloadedAudio);
+    _downloadService.configure(
+      base,
+      UserDownloadStorage(userDownloads),
+      downloadedAudio,
+    );
     _libraryBrowser.configure(base, error: error);
     await _engine.setVolume(volume);
     if (base != null && error == null) {
@@ -570,8 +651,10 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       _startupStep('加载媒体库');
       await _load();
       if (!_bootAlive(gen)) return;
-      _startupStep('恢复播放进度');
-      await _restoreSessionPlayback(prefs);
+      if (restorePlayback) {
+        _startupStep('恢复播放进度');
+        await _restoreSessionPlayback(prefs);
+      }
       if (!_bootAlive(gen)) return;
       _schedulePlaybackCache();
     } else {
@@ -662,7 +745,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
 
   Track _trackForPath(LibraryPath path, Uri base) {
     var local = _localFiles[path.value];
-    if (local != null && !_hasUserDownload(path.value) &&
+    if (local != null &&
+        !_hasUserDownload(path.value) &&
         _playbackCache?.retain(path.value) == false) {
       local = null;
     }
@@ -670,7 +754,13 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       name: path.segments.last,
       relativePath: path,
       source: local == null
-          ? RemoteSource(audioUri(base, path))
+          ? RemoteSource(
+              audioUri(
+                base,
+                path,
+                quality: ref.read(appSettingsProvider).streamQuality,
+              ),
+            )
           : LocalSource(local),
     );
   }
@@ -699,9 +789,11 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     }
     final targets = <LibraryPath>[];
     final current = _queue.current;
+    // AAC is already cached server-side. Do not silently fetch the original
+    // in the background while the user is trying to save bandwidth.
     if (_playbackTuning.cacheCurrentWhilePlaying &&
         current != null &&
-        current.source is RemoteSource &&
+        canPrefetchOriginal(current) &&
         !_hasUserDownload(current.relativePath.value)) {
       targets.add(current.relativePath);
     }
@@ -717,7 +809,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       );
       if (nextIndex != null && nextIndex != _queue.index) {
         final next = _queue.items[nextIndex];
-        if (next.source is RemoteSource &&
+        if (canPrefetchOriginal(next) &&
             !_hasUserDownload(next.relativePath.value)) {
           targets.add(next.relativePath);
         }
@@ -747,10 +839,12 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     // Do not reopen the active track when its cache finishes. Reopening races
     // with skip and resets playback to 00:00; use the cache on the next play.
     final isCurrent = queue.current?.relativePath.value == key;
-    final needsRetarget = !isCurrent && queue.items.any(
-      (track) =>
-          track.relativePath.value == key && track.source is RemoteSource,
-    );
+    final needsRetarget =
+        !isCurrent &&
+        queue.items.any(
+          (track) =>
+              track.relativePath.value == key && track.source is RemoteSource,
+        );
     if (needsRetarget) {
       queue = reduceQueue(queue, Retarget(parsed, LocalSource(path)));
     }
@@ -777,8 +871,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     if (_queue.items.isEmpty) {
       return;
     }
+    final base = _base;
     final tracks = await _resolvePlayingTracks();
-    if (tracks == null) {
+    if (tracks == null || _reconnecting || base != _base) {
       return;
     }
     await _applyTracksToQueue(tracks);
@@ -792,8 +887,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     }
     if (source == null) {
       return [
-        for (final item in _queue.items)
-          _trackForPath(item.relativePath, base),
+        for (final item in _queue.items) _trackForPath(item.relativePath, base),
       ];
     }
     switch (source) {
@@ -806,7 +900,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
           ];
         } else {
           try {
-            final page = await ref.read(libraryBrowserRepositoryProvider).fetch(base, path);
+            final page = await ref
+                .read(libraryBrowserRepositoryProvider)
+                .fetch(base, path);
             paths = [
               for (final entry in page.entries)
                 if (entry.kind == EntryKind.file) entry.path,
@@ -946,7 +1042,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       return;
     }
     final files = [
-      for (final item in page.entries)
+      for (final item
+          in ref.read(libraryOrderProvider).order.apply(page.entries))
         if (item.kind == EntryKind.file) item,
     ];
     final index = files.indexWhere(
@@ -1153,6 +1250,102 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       return;
     }
     await _addTrack(choice, path);
+  }
+
+  Future<bool> _batchRemovePlaylist(String playlistId, List<String> ids) async {
+    if (_blockEdits()) return false;
+    final access = _access;
+    final liked = playlistId == likedPlaylistId;
+    final confirmed = await confirmAction(
+      context,
+      title: liked ? '取消喜欢' : '从歌单移除',
+      message: '确定${liked ? '取消喜欢' : '移除'} ${ids.length} 首歌曲？不会删除媒体库或下载文件。',
+      confirmLabel: liked ? '取消喜欢' : '移除',
+    );
+    if (!mounted || !confirmed || _access != access || _blockEdits())
+      return false;
+    if (liked) {
+      var next = _likes;
+      for (final id in ids) {
+        final path = LibraryPath.tryParse(id);
+        if (path != null && next.contains(path))
+          next = reduceLikes(next, ToggleLike(path));
+      }
+      setState(() => _likes = next);
+    } else {
+      var next = _playlists;
+      for (final id in ids) {
+        final path = LibraryPath.tryParse(id);
+        if (path != null)
+          next = reducePlaylists(next, RemoveTrack(playlistId, path));
+      }
+      setState(() => _playlists = next);
+    }
+    await _persist();
+    if (!mounted) return true;
+    _maybeRefreshPlayingListAfterDataChange();
+    _snack('已${liked ? '取消喜欢' : '移除'} ${ids.length} 首');
+    return true;
+  }
+
+  Future<bool> _batchRemoveLocal(String playlistId, List<String> ids) async {
+    if (_blockEdits()) return false;
+    final access = _access;
+    final trackIds = [
+      for (final value in ids)
+        if (LibraryPath.tryParse(value) case final LibraryPath path)
+          if (importedTrackId(path) case final String id) id,
+    ];
+    final orphanCount = trackIds
+        .where(
+          (id) => !_local.playlists.any(
+            (playlist) =>
+                playlist.id != playlistId && playlist.trackIds.contains(id),
+          ),
+        )
+        .length;
+    final confirmed = await confirmAction(
+      context,
+      title: '移除本地歌曲',
+      message:
+          '从当前歌单移除 ${trackIds.length} 首歌曲？'
+          '${orphanCount > 0 ? '其中 $orphanCount 首没有其他歌单引用，将清理应用内导入副本，不影响原始文件。' : '不会删除其他歌单中的歌曲或原始文件。'}',
+      confirmLabel: '移除',
+    );
+    if (!mounted || !confirmed || _access != access || _blockEdits())
+      return false;
+    var next = _local;
+    for (final id in trackIds) {
+      next = reduceLocal(next, RemoveImportedTrack(playlistId, id));
+    }
+    await _commitLocal(next);
+    if (mounted) _snack('已移除 ${trackIds.length} 首');
+    return true;
+  }
+
+  Future<bool> _batchRemoveDownloads(List<String> ids) async {
+    final confirmed = await confirmAction(
+      context,
+      title: '删除下载',
+      message: '删除 ${ids.length} 首歌曲的下载文件或进度？服务器上的歌曲不受影响。',
+      confirmLabel: '删除',
+    );
+    if (!mounted || !confirmed) return false;
+    var failed = 0;
+    for (final id in ids) {
+      if (!mounted) break;
+      try {
+        await _removeDownload(id, confirm: false);
+      } catch (_) {
+        failed++;
+      }
+    }
+    if (failed > 0) {
+      if (mounted) _snack('成功 ${ids.length - failed} 首，失败 $failed 首');
+      return false;
+    }
+    if (mounted) _snack('已删除 ${ids.length} 首下载');
+    return true;
   }
 
   Future<void> _batchAddToPlaylist(List<String> ids) async {
@@ -1531,6 +1724,26 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     if (_blockEdits()) {
       return;
     }
+    final track = _local.track(trackId);
+    if (track == null ||
+        !(_local.findPlaylist(playlistId)?.trackIds.contains(trackId) ??
+            false)) {
+      return;
+    }
+    final removesFile = !_local.playlists.any(
+      (playlist) =>
+          playlist.id != playlistId && playlist.trackIds.contains(trackId),
+    );
+    if (removesFile) {
+      final access = _access;
+      final confirmed = await confirmAction(
+        context,
+        title: '移除本地歌曲',
+        message: '「${track.name}」仅在这个本地歌单中。移除后会删除应用内的导入副本，不影响原始文件。',
+        confirmLabel: '移除',
+      );
+      if (!mounted || !confirmed || _access != access || _blockEdits()) return;
+    }
     final next = reduceLocal(_local, RemoveImportedTrack(playlistId, trackId));
     if (identical(next, _local)) {
       return;
@@ -1615,7 +1828,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
 
   void _scheduleRevealQueue([int attempt = 0]) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || (!_viewingQueue && !_mobileQueueOpen) || _queue.items.isEmpty) {
+      if (!mounted ||
+          (!_viewingQueue && !_mobileQueueOpen) ||
+          _queue.items.isEmpty) {
         return;
       }
       if (!_queueScroll.hasClients ||
@@ -1638,9 +1853,10 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
 
   String? _playingListSourceLabel() {
     return switch (_playingListSource) {
-      _PlayingPlaylist(:final playlistId) => playlistId == likedPlaylistId
-          ? '我喜欢'
-          : (_playlistById(playlistId)?.name ?? '歌单'),
+      _PlayingPlaylist(:final playlistId) =>
+        playlistId == likedPlaylistId
+            ? '我喜欢'
+            : (_playlistById(playlistId)?.name ?? '歌单'),
       _PlayingLocalPlaylist(:final playlistId) =>
         _local.findPlaylist(playlistId)?.name ?? '本地歌单',
       _PlayingLikes() => '我喜欢',
@@ -1847,8 +2063,10 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     for (final id in ids) {
       if (!mounted) return;
       final path = LibraryPath.tryParse(id);
-      if (path == null || !isLibraryTrack(path) ||
-          _hasUserDownload(id) || _downloads[id] is DownloadDone ||
+      if (path == null ||
+          !isLibraryTrack(path) ||
+          _hasUserDownload(id) ||
+          _downloads[id] is DownloadDone ||
           _downloads[id] is DownloadRunning) {
         skipped++;
         continue;
@@ -1864,8 +2082,10 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       }
     }
     if (mounted) {
-      _snack('下载完成 $completed 首，跳过 $skipped 首'
-          '${failed > 0 ? '，未完成 $failed 首，可在下载页重试' : ''}');
+      _snack(
+        '下载完成 $completed 首，跳过 $skipped 首'
+        '${failed > 0 ? '，未完成 $failed 首，可在下载页重试' : ''}',
+      );
     }
   }
 
@@ -1887,12 +2107,14 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   void _pauseDownload(String key) => _downloadService.pause(key);
 
   Future<void> _onDownloadReady(String key, String localPath) async {
-    if (!mounted || _localFiles[key] == localPath) return;
+    if (!mounted || _reconnecting || _localFiles[key] == localPath) return;
     final path = LibraryPath.tryParse(key);
     if (path == null) return;
     final queue = reduceQueue(_queue, Retarget(path, LocalSource(localPath)));
     final inQueue = queue.items.any((track) => track.relativePath.value == key);
-    final resume = queue.phase == PlaybackPhase.playing || queue.phase == PlaybackPhase.loading;
+    final resume =
+        queue.phase == PlaybackPhase.playing ||
+        queue.phase == PlaybackPhase.loading;
     setState(() {
       _localFiles[key] = localPath;
       _queue = queue;
@@ -1901,7 +2123,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     if (inQueue) {
       try {
         await _engine.setQueue(queue.items, queue.index);
-        if (mounted && resume) await _engine.play();
+        if (mounted && !_reconnecting && resume) await _engine.play();
       } catch (_) {
         _snack('下载已完成，无法切换播放源');
       }
@@ -1917,11 +2139,23 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     await _runDownload(path, name: name);
   }
 
-  Future<void> _removeDownload(String key) async {
+  Future<void> _removeDownload(String key, {bool confirm = true}) async {
+    if (!_downloads.containsKey(key)) return;
+    final title = _downloadTitles[key] ?? key.split('/').last;
+    final confirmed =
+        !confirm ||
+        await confirmAction(
+          context,
+          title: '删除下载',
+          message: '确定删除「$title」的下载吗？已下载的文件或进度将被删除，服务器上的歌曲不受影响。',
+          confirmLabel: '删除',
+        );
+    if (!mounted || !confirmed || !_downloads.containsKey(key)) return;
     final base = _base;
     try {
       await _downloadService.remove(key);
     } catch (_) {
+      if (!confirm) rethrow;
       _snack('无法删除下载');
       return;
     }
@@ -1934,13 +2168,20 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       if (path != null && _localFiles.containsKey(key)) {
         queue = reduceQueue(
           queue,
-          Retarget(path, RemoteSource(audioUri(base, path))),
+          Retarget(
+            path,
+            RemoteSource(
+              audioUri(
+                base,
+                path,
+                quality: ref.read(appSettingsProvider).streamQuality,
+              ),
+            ),
+          ),
         );
       }
     }
-    final inQueue = queue.items.any(
-      (track) => track.relativePath.value == key,
-    );
+    final inQueue = queue.items.any((track) => track.relativePath.value == key);
     setState(() {
       _localFiles.remove(key);
       _queue = queue;
@@ -1962,22 +2203,53 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       }
     });
     ref.watch(appSettingsProvider.select((state) => state.volume));
-    ref.watch(accountCatalogProvider.select(
-      (state) => (state.likes, state.playlists, state.local),
-    ));
+    ref.watch(
+      accountCatalogProvider.select(
+        (state) => (state.likes, state.playlists, state.local),
+      ),
+    );
     final playing =
         _queue.phase == PlaybackPhase.playing ||
         _queue.phase == PlaybackPhase.loading;
     final current = _queue.current;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 600) return _mobileLayout();
-        return _desktopLayout(playing, current);
-      },
+    return Stack(
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < 600) return _mobileLayout();
+            return _desktopLayout(playing, current);
+          },
+        ),
+        if (_reconnecting) ...[
+          const ModalBarrier(dismissible: false, color: Colors.black54),
+          const Center(
+            child: Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 16),
+                    Text('正在重新连接服务器…'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
   Widget _desktopLayout(bool playing, Track? current) {
+    const sections = [
+      AppSection.playlists,
+      AppSection.library,
+      AppSection.downloads,
+      AppSection.settings,
+    ];
+    final selectedIndex = sections.indexOf(_section);
     return Scaffold(
       body: Row(
         children: [
@@ -1985,10 +2257,12 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
             children: [
               Expanded(
                 child: NavigationRail(
-                  selectedIndex: _viewingQueue ? null : _section.index,
+                  selectedIndex: _viewingQueue || selectedIndex < 0
+                      ? null
+                      : selectedIndex,
                   onDestinationSelected: (index) {
                     setState(() {
-                      _section = AppSection.values[index];
+                      _section = sections[index];
                       _openPlaylistId = null;
                       _openLocalId = null;
                       _viewingQueue = false;
@@ -2003,10 +2277,6 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                     NavigationRailDestination(
                       icon: Icon(Icons.library_music),
                       label: Text('媒体库'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.person_outline),
-                      label: Text('我的'),
                     ),
                     NavigationRailDestination(
                       icon: Icon(Icons.download_outlined),
@@ -2027,37 +2297,40 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
             child: Column(
               children: [
                 Expanded(child: _sectionBody()),
-                PlaybackProgressRegion(builder: (context, position, duration) => PlaybackControlBar(
-                  mode: _queue.mode,
-                  playing: playing,
-                  hasTrack: current != null,
-                  trackTitle: current?.name,
-                  position: position,
-                  duration: duration,
-                  volume: _playbackVolume,
-                  liked: current != null &&
-                      _likes.contains(current.relativePath),
-                  likeVisible: current != null &&
-                      isLibraryTrack(current.relativePath),
-                  onToggleLike: current == null
-                      ? null
-                      : () => unawaited(_toggleLike(current.relativePath)),
-                  onModeTap: (btnContext) =>
-                      unawaited(_showPlaybackModeMenu(btnContext)),
-                  onPrevious: current == null
-                      ? null
-                      : () => unawaited(_engine.skipBy(-1)),
-                  onPlayPause:
-                      current == null ? null : () => unawaited(_toggle()),
-                  onNext: current == null
-                      ? null
-                      : () => unawaited(_engine.skipBy(1)),
-                  onVolumeTap: (btnContext) =>
-                      unawaited(_showVolumePopup(btnContext)),
-                  onSeek: (target) => unawaited(_engine.seek(target)),
-                  onQueueTap:
-                      _queue.items.isEmpty ? null : _toggleQueueView,
-                )),
+                PlaybackProgressRegion(
+                  builder: (context, position, duration) => PlaybackControlBar(
+                    mode: _queue.mode,
+                    playing: playing,
+                    hasTrack: current != null,
+                    trackTitle: current?.name,
+                    position: position,
+                    duration: duration,
+                    volume: _playbackVolume,
+                    liked:
+                        current != null &&
+                        _likes.contains(current.relativePath),
+                    likeVisible:
+                        current != null && isLibraryTrack(current.relativePath),
+                    onToggleLike: current == null
+                        ? null
+                        : () => unawaited(_toggleLike(current.relativePath)),
+                    onModeTap: (btnContext) =>
+                        unawaited(_showPlaybackModeMenu(btnContext)),
+                    onPrevious: current == null
+                        ? null
+                        : () => unawaited(_engine.skipBy(-1)),
+                    onPlayPause: current == null
+                        ? null
+                        : () => unawaited(_toggle()),
+                    onNext: current == null
+                        ? null
+                        : () => unawaited(_engine.skipBy(1)),
+                    onVolumeTap: (btnContext) =>
+                        unawaited(_showVolumePopup(btnContext)),
+                    onSeek: (target) => unawaited(_engine.seek(target)),
+                    onQueueTap: _queue.items.isEmpty ? null : _toggleQueueView,
+                  ),
+                ),
               ],
             ),
           ),
@@ -2066,19 +2339,28 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     );
   }
 
-  MobilePlaybackData _mobilePlayback(Duration position, Duration? duration) => MobilePlaybackData(
+  MobilePlaybackData _mobilePlayback(
+    Duration position,
+    Duration? duration,
+  ) => MobilePlaybackData(
     title: _queue.current?.name,
-    playing: _queue.phase == PlaybackPhase.playing ||
+    playing:
+        _queue.phase == PlaybackPhase.playing ||
         _queue.phase == PlaybackPhase.loading,
     position: position,
     duration: duration,
     mode: _queue.mode,
-    liked: _queue.current != null && _likes.contains(_queue.current!.relativePath),
-    canLike: _queue.current != null && isLibraryTrack(_queue.current!.relativePath),
+    liked:
+        _queue.current != null && _likes.contains(_queue.current!.relativePath),
+    canLike:
+        _queue.current != null && isLibraryTrack(_queue.current!.relativePath),
   );
 
-  bool get _mobileHasBack => _mobileQueueOpen || _mobilePlayerOpen ||
-      _section == AppSection.settings || _section == AppSection.downloads ||
+  bool get _mobileHasBack =>
+      _mobileQueueOpen ||
+      _mobilePlayerOpen ||
+      _section == AppSection.settings ||
+      _section == AppSection.downloads ||
       (_section == AppSection.playlists &&
           (_openPlaylistId != null || _openLocalId != null)) ||
       (_section == AppSection.library &&
@@ -2089,7 +2371,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       setState(() => _mobileQueueOpen = false);
     } else if (_mobilePlayerOpen) {
       setState(() => _mobilePlayerOpen = false);
-    } else if (_section == AppSection.settings || _section == AppSection.downloads) {
+    } else if (_section == AppSection.settings ||
+        _section == AppSection.downloads) {
       setState(() => _section = AppSection.mine);
     } else if (_section == AppSection.playlists) {
       setState(() {
@@ -2107,7 +2390,11 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }
 
   void _selectMobileSection(int index) {
-    const sections = [AppSection.playlists, AppSection.library, AppSection.mine];
+    const sections = [
+      AppSection.playlists,
+      AppSection.library,
+      AppSection.mine,
+    ];
     setState(() {
       _section = sections[index];
       _viewingQueue = false;
@@ -2173,19 +2460,28 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     if (mounted && custom == true) await _promptCustomSleep();
   }
 
-  Widget _mobileLayout() => Consumer(builder: (context, ref, _) {
-    if (_section == AppSection.library) {
-      ref.watch(libraryBrowserProvider.select((state) => state.path.parent != null));
-      ref.watch(librarySearchProvider.select((state) => state.query.isNotEmpty));
-    }
-    return _mobileLayoutContent();
-  });
+  Widget _mobileLayout() => Consumer(
+    builder: (context, ref, _) {
+      if (_section == AppSection.library) {
+        ref.watch(
+          libraryBrowserProvider.select((state) => state.path.parent != null),
+        );
+        ref.watch(
+          librarySearchProvider.select((state) => state.query.isNotEmpty),
+        );
+      }
+      return _mobileLayoutContent();
+    },
+  );
 
   Widget _mobileLayoutContent() {
-    final localPlaylist = _section == AppSection.playlists && _openLocalId != null
+    final localPlaylist =
+        _section == AppSection.playlists && _openLocalId != null
         ? _local.findPlaylist(_openLocalId!)
         : null;
-    final playlist = _section == AppSection.playlists && localPlaylist == null &&
+    final playlist =
+        _section == AppSection.playlists &&
+            localPlaylist == null &&
             _openPlaylistId != null
         ? _playlistById(_openPlaylistId!)
         : null;
@@ -2202,7 +2498,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       AppSection.settings => '设置',
     };
     final queueAction = _queue.items.isEmpty
-        ? null : () => unawaited(_openMobileQueue());
+        ? null
+        : () => unawaited(_openMobileQueue());
     return PopScope(
       canPop: !_mobileHasBack,
       onPopInvokedWithResult: (didPop, result) {
@@ -2214,52 +2511,76 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
             appBar: AppBar(
               title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
               actions: localPlaylist != null
-                  ? _localPlaylistActions(localPlaylist, _playlistDetailSearch.text)
+                  ? _localPlaylistActions(
+                      localPlaylist,
+                      _playlistDetailSearch.text,
+                    )
                   : playlist != null
-                      ? _playlistActions(playlist, _playlistDetailSearch.text)
-                      : null,
+                  ? _playlistActions(playlist, _playlistDetailSearch.text)
+                  : null,
               leading: _mobileHasBack && !_mobilePlayerOpen && !_mobileQueueOpen
-                  ? IconButton(tooltip: '返回', onPressed: _mobileBack, icon: const Icon(Icons.arrow_back))
+                  ? IconButton(
+                      tooltip: '返回',
+                      onPressed: _mobileBack,
+                      icon: const Icon(Icons.arrow_back),
+                    )
                   : null,
             ),
-            body: SafeArea(top: false, bottom: false, child: _sectionBody(includeQueue: false, mobile: true)),
+            body: SafeArea(
+              top: false,
+              bottom: false,
+              child: _sectionBody(includeQueue: false, mobile: true),
+            ),
             bottomNavigationBar: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                PlaybackProgressRegion(builder: (context, position, duration) => MobileMiniPlayer(
-                  data: _mobilePlayback(position, duration),
-                  onOpen: () => setState(() => _mobilePlayerOpen = true),
-                  onPlayPause: () => unawaited(_toggle()),
-                  onQueue: queueAction,
-                )),
+                PlaybackProgressRegion(
+                  builder: (context, position, duration) => MobileMiniPlayer(
+                    data: _mobilePlayback(position, duration),
+                    onOpen: () => setState(() => _mobilePlayerOpen = true),
+                    onPlayPause: () => unawaited(_toggle()),
+                    onQueue: queueAction,
+                  ),
+                ),
                 NavigationBar(
                   selectedIndex: index,
                   onDestinationSelected: _selectMobileSection,
                   destinations: const [
-                    NavigationDestination(icon: Icon(Icons.queue_music), label: '歌单'),
-                    NavigationDestination(icon: Icon(Icons.library_music), label: '媒体库'),
-                    NavigationDestination(icon: Icon(Icons.person_outline), label: '我的'),
+                    NavigationDestination(
+                      icon: Icon(Icons.queue_music),
+                      label: '歌单',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.library_music),
+                      label: '媒体库',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.person_outline),
+                      label: '我的',
+                    ),
                   ],
                 ),
               ],
             ),
           ),
           if (_mobilePlayerOpen)
-            PlaybackProgressRegion(builder: (context, position, duration) => MobileNowPlaying(
-              data: _mobilePlayback(position, duration),
-              onClose: () => setState(() => _mobilePlayerOpen = false),
-              onPlayPause: () => unawaited(_toggle()),
-              onPrevious: () => unawaited(_engine.skipBy(-1)),
-              onNext: () => unawaited(_engine.skipBy(1)),
-              onQueue: queueAction,
-              onMode: () => unawaited(_mobileModeSheet()),
-              onLike: () {
-                final track = _queue.current;
-                if (track != null) unawaited(_toggleLike(track.relativePath));
-              },
-              onSeek: (target) => unawaited(_engine.seek(target)),
-              onSleep: () => unawaited(_mobileSleepSheet()),
-            )),
+            PlaybackProgressRegion(
+              builder: (context, position, duration) => MobileNowPlaying(
+                data: _mobilePlayback(position, duration),
+                onClose: () => setState(() => _mobilePlayerOpen = false),
+                onPlayPause: () => unawaited(_toggle()),
+                onPrevious: () => unawaited(_engine.skipBy(-1)),
+                onNext: () => unawaited(_engine.skipBy(1)),
+                onQueue: queueAction,
+                onMode: () => unawaited(_mobileModeSheet()),
+                onLike: () {
+                  final track = _queue.current;
+                  if (track != null) unawaited(_toggleLike(track.relativePath));
+                },
+                onSeek: (target) => unawaited(_engine.seek(target)),
+                onSleep: () => unawaited(_mobileSleepSheet()),
+              ),
+            ),
           if (_mobileQueueOpen) ...[
             ModalBarrier(
               dismissible: true,
@@ -2277,7 +2598,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                   onClosing: () => setState(() => _mobileQueueOpen = false),
                   builder: (_) => SafeArea(
                     top: false,
-                    child: _queueBody(onClose: () => setState(() => _mobileQueueOpen = false)),
+                    child: _queueBody(
+                      onClose: () => setState(() => _mobileQueueOpen = false),
+                    ),
                   ),
                 ),
               ),
@@ -2315,10 +2638,14 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     try {
       final text = await diagnostics.export();
       if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-        final location = await getSaveLocation(suggestedName: 'playback-diagnostics.json');
+        final location = await getSaveLocation(
+          suggestedName: 'playback-diagnostics.json',
+        );
         if (location == null) return;
-        await XFile.fromData(utf8.encode(text), mimeType: 'application/json')
-            .saveTo(location.path);
+        await XFile.fromData(
+          utf8.encode(text),
+          mimeType: 'application/json',
+        ).saveTo(location.path);
         if (mounted) _snack('已导出播放诊断');
       } else {
         // Native mobile save dialogs are not implemented by every target.
@@ -2405,7 +2732,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         path,
         extra: searchFiles != null
             ? path.parent?.value
-            : entry.sizeBytes == null ? null : formatSize(entry.sizeBytes!),
+            : entry.sizeBytes == null
+            ? null
+            : formatSize(entry.sizeBytes!),
       ),
       highlighted: _isQueueCurrentTrack(path),
       highlightColor: Theme.of(context).colorScheme.primaryContainer,
@@ -2414,7 +2743,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         if (searchFiles == null) {
           unawaited(_play(entry));
         } else {
-          final index = searchFiles.indexWhere((item) => item.value == path.value);
+          final index = searchFiles.indexWhere(
+            (item) => item.value == path.value,
+          );
           unawaited(_playPaths(searchFiles, index < 0 ? 0 : index));
         }
       },
@@ -2432,76 +2763,84 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       onDownload: _batchDownload,
       onAddToPlaylist: _batchAddToPlaylist,
       trackIds: [for (final track in items) track.relativePath.value],
-      trackNames: {for (final track in items) track.relativePath.value: track.name},
+      trackNames: {
+        for (final track in items) track.relativePath.value: track.name,
+      },
       header: Padding(
-          padding: EdgeInsets.zero,
-          child: Row(
-            children: [
-              _actionButton(
-                tooltip: '返回',
-                icon: Icons.arrow_back,
-                onPressed: onClose ?? _toggleQueueView,
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+        padding: EdgeInsets.zero,
+        child: Row(
+          children: [
+            _actionButton(
+              tooltip: '返回',
+              icon: Icons.arrow_back,
+              onPressed: onClose ?? _toggleQueueView,
+            ),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (sourceLabel != null)
                     Text(
-                      items.isEmpty ? '正在播放' : '正在播放 · ${items.length} 首',
+                      sourceLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (sourceLabel != null)
-                      Text(
-                        sourceLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                  ],
-                ),
+                  Text(
+                    items.isEmpty ? '正在播放' : '正在播放 · ${items.length} 首',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: sourceLabel != null
+                        ? Theme.of(context).textTheme.bodySmall
+                        : null,
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
+      ),
       child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Divider(height: 1),
-        Expanded(
-          child: items.isEmpty
-              ? const Center(child: Text('未在播放'))
-              : ListView.separated(
-                  controller: _queueScroll,
-                  padding: EdgeInsets.zero,
-                  itemCount: items.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final track = items[index];
-                    final current = index == _queue.index;
-                    final imported = importedTrackId(track.relativePath);
-                    final parent = track.relativePath.parent?.value;
-                    final place = imported != null
-                        ? '本地'
-                        : ((parent == null || parent.isEmpty) ? null : parent);
-                    return _trackRow(
-                      scope: TrackListScope.queue,
-                      name: track.name,
-                      path: track.relativePath,
-                      subtitle: place,
-                      highlighted: current,
-                      highlightColor: scheme.primaryContainer,
-                      leading: _queueTrackLeading(index, current, scheme),
-                      onPlay: () => unawaited(_playQueueIndex(index)),
-                      onAdd: imported == null
-                          ? null
-                          : () => unawaited(_promptAddLocal(imported)),
-                    );
-                  },
-                ),
-        ),
-      ],
-    ),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Divider(height: 1),
+          Expanded(
+            child: items.isEmpty
+                ? const Center(child: Text('未在播放'))
+                : ListView.separated(
+                    controller: _queueScroll,
+                    padding: EdgeInsets.zero,
+                    itemCount: items.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final track = items[index];
+                      final current = index == _queue.index;
+                      final imported = importedTrackId(track.relativePath);
+                      final parent = track.relativePath.parent?.value;
+                      final place = imported != null
+                          ? '本地'
+                          : ((parent == null || parent.isEmpty)
+                                ? null
+                                : parent);
+                      return _trackRow(
+                        scope: TrackListScope.queue,
+                        name: track.name,
+                        path: track.relativePath,
+                        subtitle: place,
+                        highlighted: current,
+                        highlightColor: scheme.primaryContainer,
+                        leading: _queueTrackLeading(index, current, scheme),
+                        onPlay: () => unawaited(_playQueueIndex(index)),
+                        onAdd: imported == null
+                            ? null
+                            : () => unawaited(_promptAddLocal(imported)),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2540,7 +2879,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
           ),
         ),
         if (localOpen != null)
-          Expanded(child: _localPlaylistDetail(localOpen, query, mobile: mobile))
+          Expanded(
+            child: _localPlaylistDetail(localOpen, query, mobile: mobile),
+          )
         else if (open != null)
           Expanded(child: _playlistDetail(open, query, mobile: mobile))
         else
@@ -2562,20 +2903,20 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
           ),
         ],
       ),
-    if (_shownPlaylists.isEmpty)
-      const Padding(
-        padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Text('还没有歌单'),
-      )
-    else
-      for (final playlist in _shownPlaylists)
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _libraryPlaylistTile(playlist),
-            const Divider(height: 1),
-          ],
-        ),
+      if (_shownPlaylists.isEmpty)
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Text('还没有歌单'),
+        )
+      else
+        for (final playlist in _shownPlaylists)
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _libraryPlaylistTile(playlist),
+              const Divider(height: 1),
+            ],
+          ),
       _playlistSectionHeader(
         title: '本地歌单',
         actions: [
@@ -2591,23 +2932,17 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
           ),
         ],
       ),
-    for (final playlist in [_downloadedPlaylist])
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _libraryPlaylistTile(playlist),
-          const Divider(height: 1),
-        ],
-      ),
+      for (final playlist in [_downloadedPlaylist])
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [_libraryPlaylistTile(playlist), const Divider(height: 1)],
+        ),
       for (final playlist in _local.playlists)
         Column(
           mainAxisSize: MainAxisSize.min,
-          children: [
-            _localPlaylistTile(playlist),
-            const Divider(height: 1),
-          ],
+          children: [_localPlaylistTile(playlist), const Divider(height: 1)],
         ),
-  ];
+    ];
     return ListView(
       padding: const EdgeInsets.only(bottom: 16),
       children: children,
@@ -2628,16 +2963,21 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       padding: const EdgeInsets.only(bottom: 16),
       children: [
         _playlistSectionHeader(
-          title: '歌单 · ${results.playlists.length + results.localPlaylists.length}',
+          title:
+              '歌单 · ${results.playlists.length + results.localPlaylists.length}',
           actions: const [],
         ),
         if (results.playlists.isEmpty && results.localPlaylists.isEmpty)
           const ListTile(title: Text('没有匹配的歌单')),
-        for (final playlist in results.playlists) _libraryPlaylistTile(playlist),
-        for (final playlist in results.localPlaylists) _localPlaylistTile(playlist),
-        _playlistSectionHeader(title: '歌曲 · ${results.songs.length}', actions: const []),
-        if (results.songs.isEmpty)
-          const ListTile(title: Text('没有匹配的歌曲')),
+        for (final playlist in results.playlists)
+          _libraryPlaylistTile(playlist),
+        for (final playlist in results.localPlaylists)
+          _localPlaylistTile(playlist),
+        _playlistSectionHeader(
+          title: '歌曲 · ${results.songs.length}',
+          actions: const [],
+        ),
+        if (results.songs.isEmpty) const ListTile(title: Text('没有匹配的歌曲')),
         for (final hit in results.songs) _playlistSongSearchTile(hit),
       ],
     );
@@ -2649,14 +2989,20 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     final VoidCallback onOpen;
     final String source;
     switch (hit) {
-      case LibraryPlaylistSongHit(:final playlist, :final index, path: final trackPath):
+      case LibraryPlaylistSongHit(
+        :final playlist,
+        :final index,
+        path: final trackPath,
+      ):
         path = trackPath;
         source = playlist.id == _downloadedPlaylistId ? '本地歌单' : '歌单';
-        onPlay = () => unawaited(_playPaths(
-          playlist.tracks,
-          index,
-          listSource: _PlayingPlaylist(playlist.id),
-        ));
+        onPlay = () => unawaited(
+          _playPaths(
+            playlist.tracks,
+            index,
+            listSource: _PlayingPlaylist(playlist.id),
+          ),
+        );
         onOpen = () => setState(() {
           _openPlaylistId = playlist.id;
           _openLocalId = null;
@@ -2677,7 +3023,11 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       selectedTileColor: Theme.of(context).colorScheme.primaryContainer,
       leading: _nowPlayingLeading(path),
       title: Text(hit.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text('$source · ${hit.playlistName}', maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        '$source · ${hit.playlistName}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       onTap: onPlay,
       trailing: IconButton(
         tooltip: '打开所属歌单',
@@ -2726,34 +3076,28 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     return ListTile(
       selected: active,
       selectedTileColor: scheme.primaryContainer,
-      leading: Icon(downloaded ? Icons.download_done : liked ? Icons.favorite : Icons.queue_music),
+      leading: Icon(
+        downloaded
+            ? Icons.download_done
+            : liked
+            ? Icons.favorite
+            : Icons.queue_music,
+      ),
       title: Text(
         playlist.name,
         style: active
-            ? TextStyle(
-                color: scheme.primary,
-                fontWeight: FontWeight.w600,
-              )
+            ? TextStyle(color: scheme.primary, fontWeight: FontWeight.w600)
             : null,
       ),
       subtitle: Text(
-        active ? '正在播放 · ${playlist.tracks.length} 首' : '${playlist.tracks.length} 首',
+        active
+            ? '正在播放 · ${playlist.tracks.length} 首'
+            : '${playlist.tracks.length} 首',
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _actionButton(
-            tooltip: play.tooltip,
-            icon: play.icon,
-            onPressed: play.onPressed,
-          ),
-          if (!liked && !downloaded)
-            _actionButton(
-              tooltip: '删除歌单',
-              icon: Icons.delete_outline,
-              onPressed: () => unawaited(_deletePlaylist(playlist)),
-            ),
-        ],
+      trailing: _actionButton(
+        tooltip: play.tooltip,
+        icon: play.icon,
+        onPressed: play.onPressed,
       ),
       onTap: () {
         setState(() {
@@ -2781,31 +3125,16 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       title: Text(
         playlist.name,
         style: active
-            ? TextStyle(
-                color: scheme.primary,
-                fontWeight: FontWeight.w600,
-              )
+            ? TextStyle(color: scheme.primary, fontWeight: FontWeight.w600)
             : null,
       ),
       subtitle: Text(
-        active
-            ? '正在播放 · 本地歌单 · ${ids.length} 首'
-            : '本地歌单 · ${ids.length} 首',
+        active ? '正在播放 · 本地歌单 · ${ids.length} 首' : '本地歌单 · ${ids.length} 首',
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _actionButton(
-            tooltip: play.tooltip,
-            icon: play.icon,
-            onPressed: play.onPressed,
-          ),
-          _actionButton(
-            tooltip: '删除歌单',
-            icon: Icons.delete_outline,
-            onPressed: () => unawaited(_deleteLocalPlaylist(playlist)),
-          ),
-        ],
+      trailing: _actionButton(
+        tooltip: play.tooltip,
+        icon: play.icon,
+        onPressed: play.onPressed,
       ),
       onTap: () {
         setState(() {
@@ -2836,7 +3165,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         icon: play.icon,
         onPressed: play.onPressed,
       ),
-      if (playlist.id != likedPlaylistId && playlist.id != _downloadedPlaylistId)
+      if (playlist.id != likedPlaylistId &&
+          playlist.id != _downloadedPlaylistId)
         _actionButton(
           tooltip: '删除歌单',
           icon: Icons.delete_outline,
@@ -2845,88 +3175,102 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     ];
   }
 
-  Widget _playlistDetail(Playlist playlist, String query, {bool mobile = false}) {
+  Widget _playlistDetail(
+    Playlist playlist,
+    String query, {
+    bool mobile = false,
+  }) {
     final tracks = filterTracks(playlist.tracks, query);
     final liked = playlist.id == likedPlaylistId;
     final scheme = Theme.of(context).colorScheme;
     return BatchTrackSelection(
       key: ValueKey('playlist-${playlist.id}-$query'),
+      onDelete: (ids) => playlist.id == _downloadedPlaylistId
+          ? _batchRemoveDownloads(ids)
+          : _batchRemovePlaylist(playlist.id, ids),
+      deleteLabel: playlist.id == _downloadedPlaylistId
+          ? '删除下载'
+          : liked
+          ? '取消喜欢'
+          : '从歌单移除',
       onDownload: _batchDownload,
       onAddToPlaylist: _batchAddToPlaylist,
       trackIds: [for (final path in tracks) path.value],
       header: mobile
           ? Text('歌曲 · ${tracks.length} 首')
           : Padding(
-          padding: EdgeInsets.zero,
-          child: Row(
-            children: [
-              _actionButton(
-                tooltip: '返回',
-                icon: Icons.arrow_back,
-                onPressed: () => setState(() => _openPlaylistId = null),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+              padding: EdgeInsets.zero,
+              child: Row(
+                children: [
+                  _actionButton(
+                    tooltip: '返回',
+                    icon: Icons.arrow_back,
+                    onPressed: () => setState(() => _openPlaylistId = null),
+                  ),
+                  Expanded(
+                    child: Text(
                       playlist.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    Text('歌单', style: Theme.of(context).textTheme.bodySmall),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              ..._playlistActions(playlist, query),
-            ],
-          ),
-        ),
+            ),
+      actions: mobile ? const [] : _playlistActions(playlist, query),
       child: Column(
-      children: [
-        Expanded(
-          child: tracks.isEmpty
-              ? Center(
-                  child: Text(foldQuery(query).isEmpty ? '这个歌单是空的' : '没有匹配的曲子'),
-                )
-              : ListView.separated(
-                  itemCount: tracks.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final path = tracks[index];
-                    final current = _isQueueCurrentTrack(path);
-                    final removable = !liked && playlist.id != _downloadedPlaylistId;
-                    return _trackRow(
-                      scope: TrackListScope.libraryPlaylist,
-                      name: path.segments.last,
-                      path: path,
-                      subtitle: _trackRowSubtitle(path),
-                      highlighted: current,
-                      highlightColor: scheme.primaryContainer,
-                      leading: _nowPlayingLeading(path),
-                      onPlay: () => unawaited(
-                        _playPaths(
-                          playlist.tracks,
-                          _trackIndex(playlist.tracks, path),
-                          listSource: _PlayingPlaylist(playlist.id),
+        children: [
+          Expanded(
+            child: tracks.isEmpty
+                ? Center(
+                    child: Text(
+                      foldQuery(query).isEmpty ? '这个歌单是空的' : '没有匹配的曲子',
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: tracks.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final path = tracks[index];
+                      final current = _isQueueCurrentTrack(path);
+                      final removable =
+                          !liked && playlist.id != _downloadedPlaylistId;
+                      return _trackRow(
+                        scope: TrackListScope.libraryPlaylist,
+                        name: path.segments.last,
+                        path: path,
+                        subtitle: _trackRowSubtitle(path),
+                        highlighted: current,
+                        highlightColor: scheme.primaryContainer,
+                        leading: _nowPlayingLeading(path),
+                        onPlay: () => unawaited(
+                          _playPaths(
+                            playlist.tracks,
+                            _trackIndex(playlist.tracks, path),
+                            listSource: _PlayingPlaylist(playlist.id),
+                          ),
                         ),
-                      ),
-                      onRemove: removable
-                          ? () => unawaited(_removeTrack(playlist.id, path))
-                          : null,
-                    );
-                  },
-                ),
-        ),
-      ],
-    ),
+                        onRemove: removable
+                            ? () => unawaited(_removeTrack(playlist.id, path))
+                            : null,
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
   }
 
   List<Widget> _localPlaylistActions(LocalPlaylist playlist, String query) {
     final folded = query.trim().toLowerCase();
-    final ids = playlist.trackIds.where((id) => folded.isEmpty ||
-        (_local.track(id)?.name.toLowerCase().contains(folded) ?? false)).toList();
+    final ids = playlist.trackIds
+        .where(
+          (id) =>
+              folded.isEmpty ||
+              (_local.track(id)?.name.toLowerCase().contains(folded) ?? false),
+        )
+        .toList();
     final play = _listSourcePlayAction(
       ownsPlayback: _ownsPlaybackFromLocalPlaylist(playlist.id),
       canPlay: ids.isNotEmpty,
@@ -2951,7 +3295,11 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     ];
   }
 
-  Widget _localPlaylistDetail(LocalPlaylist playlist, String query, {bool mobile = false}) {
+  Widget _localPlaylistDetail(
+    LocalPlaylist playlist,
+    String query, {
+    bool mobile = false,
+  }) {
     final folded = query.trim().toLowerCase();
     final ids = [
       for (final id in playlist.trackIds)
@@ -2962,6 +3310,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     final scheme = Theme.of(context).colorScheme;
     return BatchTrackSelection(
       key: ValueKey('local-${playlist.id}-$query'),
+      onDelete: (ids) => _batchRemoveLocal(playlist.id, ids),
+      deleteLabel: '移除',
       onAddToPlaylist: _batchAddToPlaylist,
       trackIds: [
         for (final id in ids)
@@ -2976,70 +3326,66 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       header: mobile
           ? Text('歌曲 · ${ids.length} 首')
           : Padding(
-          padding: EdgeInsets.zero,
-          child: Row(
-            children: [
-              _actionButton(
-                tooltip: '返回',
-                icon: Icons.arrow_back,
-                onPressed: () => setState(() => _openLocalId = null),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+              padding: EdgeInsets.zero,
+              child: Row(
+                children: [
+                  _actionButton(
+                    tooltip: '返回',
+                    icon: Icons.arrow_back,
+                    onPressed: () => setState(() => _openLocalId = null),
+                  ),
+                  Expanded(
+                    child: Text(
                       playlist.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    Text('本地歌单', style: Theme.of(context).textTheme.bodySmall),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              ..._localPlaylistActions(playlist, query),
-            ],
-          ),
-        ),
+            ),
+      actions: mobile ? const [] : _localPlaylistActions(playlist, query),
       child: Column(
-      children: [
-        Expanded(
-          child: ids.isEmpty
-              ? Center(child: Text(folded.isEmpty ? '这个歌单是空的' : '没有匹配的曲子'))
-              : ListView.separated(
-                  itemCount: ids.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final id = ids[index];
-                    final song = _local.track(id);
-                    final relative = importedTrackPath(id);
-                    if (song == null || relative == null) {
-                      return const SizedBox.shrink();
-                    }
-                    final current = _isQueueCurrentTrack(relative);
-                    return _trackRow(
-                      scope: TrackListScope.localPlaylist,
-                      name: song.name,
-                      path: relative,
-                      subtitle: _trackRowSubtitle(relative, extra: '本地'),
-                      highlighted: current,
-                      highlightColor: scheme.primaryContainer,
-                      leading: _nowPlayingLeading(relative),
-                      onPlay: () =>
-                          unawaited(_playImported(playlist.id, id)),
-                      onRemove: () =>
-                          unawaited(_removeImported(playlist.id, id)),
-                      onAdd: () => unawaited(_promptAddLocal(id)),
-                    );
-                  },
-                ),
-        ),
-      ],
-    ),
+        children: [
+          Expanded(
+            child: ids.isEmpty
+                ? Center(child: Text(folded.isEmpty ? '这个歌单是空的' : '没有匹配的曲子'))
+                : ListView.separated(
+                    itemCount: ids.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final id = ids[index];
+                      final song = _local.track(id);
+                      final relative = importedTrackPath(id);
+                      if (song == null || relative == null) {
+                        return const SizedBox.shrink();
+                      }
+                      final current = _isQueueCurrentTrack(relative);
+                      return _trackRow(
+                        scope: TrackListScope.localPlaylist,
+                        name: song.name,
+                        path: relative,
+                        subtitle: _trackRowSubtitle(relative, extra: '本地'),
+                        highlighted: current,
+                        highlightColor: scheme.primaryContainer,
+                        leading: _nowPlayingLeading(relative),
+                        onPlay: () => unawaited(_playImported(playlist.id, id)),
+                        onRemove: () =>
+                            unawaited(_removeImported(playlist.id, id)),
+                        onAdd: () => unawaited(_promptAddLocal(id)),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
   }
 
-  void _applyPlayingListSource(_PlayingListSource? source, {bool persist = true}) {
+  void _applyPlayingListSource(
+    _PlayingListSource? source, {
+    bool persist = true,
+  }) {
     _playingListSource = source;
     switch (source) {
       case _PlayingPlaylist(:final playlistId):
@@ -3062,13 +3408,16 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
 
   _PlayingListSource? _listSourceFromStored(StoredSessionPlayback stored) {
     return switch (stored.kind) {
-      'playlist' when stored.playlistId != null =>
-        _PlayingPlaylist(stored.playlistId!),
-      'local' when stored.localPlaylistId != null =>
-        _PlayingLocalPlaylist(stored.localPlaylistId!),
+      'playlist' when stored.playlistId != null => _PlayingPlaylist(
+        stored.playlistId!,
+      ),
+      'local' when stored.localPlaylistId != null => _PlayingLocalPlaylist(
+        stored.localPlaylistId!,
+      ),
       'likes' => const _PlayingLikes(),
-      'library_dir' when stored.libraryDir != null =>
-        _PlayingLibraryDir(LibraryPath(stored.libraryDir!)),
+      'library_dir' when stored.libraryDir != null => _PlayingLibraryDir(
+        LibraryPath(stored.libraryDir!),
+      ),
       _ => const _PlayingFixedPaths(),
     };
   }
@@ -3078,9 +3427,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     if (current == null || _queue.items.isEmpty) {
       return null;
     }
-    final paths = [
-      for (final item in _queue.items) item.relativePath.value,
-    ];
+    final paths = [for (final item in _queue.items) item.relativePath.value];
     final position = _playbackPositionPath == current.relativePath.value
         ? _playbackPosition
         : Duration.zero;
@@ -3090,58 +3437,60 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     }
     return switch (_playingListSource) {
       _PlayingPlaylist(:final playlistId) => StoredSessionPlayback(
-          kind: 'playlist',
-          playlistId: playlistId,
-          position: position,
-          currentPath: current.relativePath.value,
-          trackPaths: paths,
-          openLibraryPlaylistId: _openPlaylistId,
-          openLocalPlaylistId: _openLocalId,
-          phase: phase,
-        ),
+        kind: 'playlist',
+        playlistId: playlistId,
+        position: position,
+        currentPath: current.relativePath.value,
+        trackPaths: paths,
+        openLibraryPlaylistId: _openPlaylistId,
+        openLocalPlaylistId: _openLocalId,
+        phase: phase,
+      ),
       _PlayingLikes() => StoredSessionPlayback(
-          kind: 'likes',
-          position: position,
-          currentPath: current.relativePath.value,
-          trackPaths: paths,
-          openLibraryPlaylistId: _openPlaylistId,
-          openLocalPlaylistId: _openLocalId,
-          phase: phase,
-        ),
+        kind: 'likes',
+        position: position,
+        currentPath: current.relativePath.value,
+        trackPaths: paths,
+        openLibraryPlaylistId: _openPlaylistId,
+        openLocalPlaylistId: _openLocalId,
+        phase: phase,
+      ),
       _PlayingLocalPlaylist(:final playlistId) => StoredSessionPlayback(
-          kind: 'local',
-          localPlaylistId: playlistId,
-          position: position,
-          currentPath: current.relativePath.value,
-          trackPaths: paths,
-          openLibraryPlaylistId: _openPlaylistId,
-          openLocalPlaylistId: _openLocalId,
-          phase: phase,
-        ),
+        kind: 'local',
+        localPlaylistId: playlistId,
+        position: position,
+        currentPath: current.relativePath.value,
+        trackPaths: paths,
+        openLibraryPlaylistId: _openPlaylistId,
+        openLocalPlaylistId: _openLocalId,
+        phase: phase,
+      ),
       _PlayingLibraryDir(:final path) => StoredSessionPlayback(
-          kind: 'library_dir',
-          libraryDir: path.value,
-          position: position,
-          currentPath: current.relativePath.value,
-          trackPaths: paths,
-          openLibraryPlaylistId: _openPlaylistId,
-          openLocalPlaylistId: _openLocalId,
-          phase: phase,
-        ),
+        kind: 'library_dir',
+        libraryDir: path.value,
+        position: position,
+        currentPath: current.relativePath.value,
+        trackPaths: paths,
+        openLibraryPlaylistId: _openPlaylistId,
+        openLocalPlaylistId: _openLocalId,
+        phase: phase,
+      ),
       _ => StoredSessionPlayback(
-          kind: 'fixed',
-          position: position,
-          currentPath: current.relativePath.value,
-          trackPaths: paths,
-          openLibraryPlaylistId: _openPlaylistId,
-          openLocalPlaylistId: _openLocalId,
-          phase: phase,
-        ),
+        kind: 'fixed',
+        position: position,
+        currentPath: current.relativePath.value,
+        trackPaths: paths,
+        openLibraryPlaylistId: _openPlaylistId,
+        openLocalPlaylistId: _openLocalId,
+        phase: phase,
+      ),
     };
   }
 
   void _schedulePersistSessionPlayback() {
-    if (_restoringSessionPlayback || _persistSessionPlaybackScheduled) {
+    if (_reconnecting ||
+        _restoringSessionPlayback ||
+        _persistSessionPlaybackScheduled) {
       return;
     }
     _persistSessionPlaybackScheduled = true;
@@ -3152,8 +3501,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }
 
   Future<void> _persistSessionPlayback() async {
-    if (!mounted || _restoringSessionPlayback) return;
-    final key = scopedPreferenceKey(sessionPlaybackPrefKey, _access?.account);
+    if (!mounted || _reconnecting || _restoringSessionPlayback) return;
+    final key = _sessionPlaybackKey;
     final snapshot = _storedSessionPlaybackSnapshot();
     final prefs = await SharedPreferences.getInstance();
     if (snapshot == null) {
@@ -3173,8 +3522,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }
 
   Future<void> _restoreSessionPlaybackInner(SharedPreferences prefs) async {
+    final generation = _bootGen;
     final stored = StoredSessionPlayback.decode(
-      prefs.getString(scopedPreferenceKey(sessionPlaybackPrefKey, _access?.account)),
+      prefs.getString(_sessionPlaybackKey),
     );
     if (stored == null || !mounted) {
       return;
@@ -3209,7 +3559,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         return;
       }
     }
-    if (tracks.isEmpty) {
+    if (tracks.isEmpty || !_bootAlive(generation) || base != _base) {
       return;
     }
     var index = tracks.indexWhere(
@@ -3242,6 +3592,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     });
     try {
       await _engine.setQueue(tracks, index);
+      if (!_bootAlive(generation) || base != _base) return;
       // Do not apply another track's position when the saved track was removed.
       if (tracks[index].relativePath.value == stored.currentPath &&
           stored.position > Duration.zero) {
@@ -3259,7 +3610,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         );
       }
     }
-    if (stored.kind == 'library_dir' && stored.libraryDir != null) {
+    if (_bootAlive(generation) && base == _base && stored.kind == 'library_dir' && stored.libraryDir != null) {
       await _load();
     }
   }
@@ -3281,7 +3632,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }
 
   ({String tooltip, IconData icon, VoidCallback? onPressed})
-      _listSourcePlayAction({
+  _listSourcePlayAction({
     required bool ownsPlayback,
     required bool canPlay,
     required VoidCallback onStart,
@@ -3290,7 +3641,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       return (tooltip: '播放', icon: Icons.play_arrow, onPressed: null);
     }
     if (ownsPlayback && _queue.current != null) {
-      final active = _queue.phase == PlaybackPhase.playing ||
+      final active =
+          _queue.phase == PlaybackPhase.playing ||
           _queue.phase == PlaybackPhase.loading;
       return (
         tooltip: active ? '暂停' : '播放',
@@ -3298,11 +3650,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         onPressed: () => unawaited(_toggle()),
       );
     }
-    return (
-      tooltip: '播放',
-      icon: Icons.play_arrow,
-      onPressed: onStart,
-    );
+    return (tooltip: '播放', icon: Icons.play_arrow, onPressed: onStart);
   }
 
   bool _isQueueCurrentTrack(LibraryPath path) {
@@ -3342,96 +3690,111 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }
 
   Widget _railAccountFooter() => AccountRailFooter(
-    onLogin: () => unawaited(_promptAccount()),
+    selected: !_viewingQueue && _section == AppSection.mine,
+    onOpen: () => unawaited(_openAccountFromRail()),
   );
+
+  Future<void> _openAccountFromRail() async {
+    if (_access?.account == null) {
+      await _promptAccount();
+      if (!mounted || _access?.account == null) return;
+    }
+    if (_switching) return;
+    setState(() {
+      _section = AppSection.mine;
+      _openPlaylistId = null;
+      _openLocalId = null;
+      _viewingQueue = false;
+    });
+  }
 
   Widget _downloadsBody() {
     if (_downloadOrder.isEmpty) {
       return const Center(child: Text('暂无下载任务'));
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Text('下载任务 · ${_downloadOrder.length}'),
-        ),
-        Expanded(
-          child: ListView.separated(
-      itemCount: _downloadOrder.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
-      itemBuilder: (context, index) {
-        final key = _downloadOrder[index];
-        final status = _downloads[key];
-        if (status == null) {
-          return const SizedBox.shrink();
-        }
-        final title = _downloadTitles[key] ?? key.split('/').last;
-        final path = LibraryPath.tryParse(key);
-        final progress = downloadProgress(status);
-        final label = downloadStatusLabel(status);
-        final (received, total) = switch (status) {
-          DownloadRunning(:final received, :final total) => (received, total),
-          DownloadPaused(:final received, :final total) => (received, total),
-          DownloadDone() => (null, null),
-          _ => (null, null),
-        };
-        final detail = received == null
-            ? label
-            : total == null
-            ? '$label · ${formatByteCount(received)}'
-            : '$label · ${formatByteCount(received)} / ${formatByteCount(total)}';
-        return ListTile(
-          title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (progress != null) ...[
-                const SizedBox(height: 8),
-                LinearProgressIndicator(value: progress),
+    return BatchTrackSelection(
+      key: const ValueKey('downloads-selection'),
+      trackIds: List.of(_downloadOrder),
+      onDelete: _batchRemoveDownloads,
+      deleteLabel: '删除下载',
+      header: Text('下载任务 · ${_downloadOrder.length}'),
+      child: ListView.separated(
+        itemCount: _downloadOrder.length,
+        separatorBuilder: (_, __) => const Divider(height: 1),
+        itemBuilder: (context, index) {
+          final key = _downloadOrder[index];
+          final status = _downloads[key];
+          if (status == null) {
+            return const SizedBox.shrink();
+          }
+          final title = _downloadTitles[key] ?? key.split('/').last;
+          final path = LibraryPath.tryParse(key);
+          final progress = downloadProgress(status);
+          final label = downloadStatusLabel(status);
+          final (received, total) = switch (status) {
+            DownloadRunning(:final received, :final total) => (received, total),
+            DownloadPaused(:final received, :final total) => (received, total),
+            DownloadDone() => (null, null),
+            _ => (null, null),
+          };
+          final detail = received == null
+              ? label
+              : total == null
+              ? '$label · ${formatByteCount(received)}'
+              : '$label · ${formatByteCount(received)} / ${formatByteCount(total)}';
+          final row = ListTile(
+            title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (progress != null) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(value: progress),
+                ],
+                const SizedBox(height: 6),
+                Text(detail),
               ],
-              const SizedBox(height: 6),
-              Text(detail),
-            ],
-          ),
-          isThreeLine: progress != null,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (status is DownloadRunning)
-                IconButton(
-                  tooltip: '暂停',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => _pauseDownload(key),
-                  icon: const Icon(Icons.pause),
-                ),
-              if (status is DownloadPaused && path != null)
-                IconButton(
-                  tooltip: '继续',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => unawaited(_resumeDownload(path)),
-                  icon: const Icon(Icons.play_arrow),
-                ),
-              if (status is DownloadFailed && path != null)
-                IconButton(
-                  tooltip: '重试',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => unawaited(_runDownload(path, name: title)),
-                  icon: const Icon(Icons.refresh),
-                ),
-              IconButton(
-                tooltip: '删除',
-                visualDensity: VisualDensity.compact,
-                onPressed: () => unawaited(_removeDownload(key)),
-                icon: const Icon(Icons.delete_outline),
-              ),
-            ],
-          ),
-        );
-      },
-          ),
-        ),
-      ],
+            ),
+            isThreeLine: progress != null,
+            trailing: BatchSelectableTrack.active(context)
+                ? null
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (status is DownloadRunning)
+                        IconButton(
+                          tooltip: '暂停',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _pauseDownload(key),
+                          icon: const Icon(Icons.pause),
+                        ),
+                      if (status is DownloadPaused && path != null)
+                        IconButton(
+                          tooltip: '继续',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => unawaited(_resumeDownload(path)),
+                          icon: const Icon(Icons.play_arrow),
+                        ),
+                      if (status is DownloadFailed && path != null)
+                        IconButton(
+                          tooltip: '重试',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () =>
+                              unawaited(_runDownload(path, name: title)),
+                          icon: const Icon(Icons.refresh),
+                        ),
+                      IconButton(
+                        tooltip: '删除',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => unawaited(_removeDownload(key)),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                    ],
+                  ),
+          );
+          return BatchSelectableTrack(id: key, child: row);
+        },
+      ),
     );
   }
 
@@ -3447,60 +3810,68 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     );
     return BatchTrackSelection(
       key: const ValueKey('likes-selection'),
+      onDelete: (ids) => _batchRemovePlaylist(likedPlaylistId, ids),
+      deleteLabel: '取消喜欢',
       onDownload: _batchDownload,
       onAddToPlaylist: _batchAddToPlaylist,
       trackIds: [for (final path in _likes.paths) path.value],
-      beforeHeader: compact ? AccountEntry(
-          onLogin: () => unawaited(_promptAccount()),
-          onSettings: _openSettings,
-          onDownloads: () => setState(() => _section = AppSection.downloads),
-        ) : null,
+      beforeHeader: compact
+          ? AccountEntry(
+              onLogin: () => unawaited(_promptAccount()),
+              onSettings: _openSettings,
+              onDownloads: () =>
+                  setState(() => _section = AppSection.downloads),
+            )
+          : null,
       header: Padding(
-          padding: EdgeInsets.zero,
-          child: Row(
-            children: [
-              Expanded(child: Text('我喜欢的 · ${_likes.paths.length} 首',
-                  maxLines: 1, overflow: TextOverflow.ellipsis)),
-              _actionButton(
-                tooltip: play.tooltip,
-                icon: play.icon,
-                onPressed: play.onPressed,
+        padding: EdgeInsets.zero,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '我喜欢的 · ${_likes.paths.length} 首',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-      child: Column(
-      children: [
-        Expanded(
-          child: _likes.paths.isEmpty
-              ? const Center(child: Text('还没有喜欢的曲子'))
-              : ListView.separated(
-                  itemCount: _likes.paths.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final path = _likes.paths[index];
-                    final current = _isQueueCurrentTrack(path);
-                    return _trackRow(
-                      scope: TrackListScope.likes,
-                      name: path.segments.last,
-                      path: path,
-                      subtitle: _trackRowSubtitle(path),
-                      highlighted: current,
-                      highlightColor: scheme.primaryContainer,
-                      leading: _nowPlayingLeading(path),
-                      onPlay: () => unawaited(
-                        _playPaths(
-                          _likes.paths,
-                          index,
-                          listSource: const _PlayingLikes(),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
+      ),
+      actions: [
+        _actionButton(tooltip: play.tooltip, icon: play.icon, onPressed: play.onPressed),
       ],
-    ),
+      child: Column(
+        children: [
+          Expanded(
+            child: _likes.paths.isEmpty
+                ? const Center(child: Text('还没有喜欢的曲子'))
+                : ListView.separated(
+                    itemCount: _likes.paths.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final path = _likes.paths[index];
+                      final current = _isQueueCurrentTrack(path);
+                      return _trackRow(
+                        scope: TrackListScope.likes,
+                        name: path.segments.last,
+                        path: path,
+                        subtitle: _trackRowSubtitle(path),
+                        highlighted: current,
+                        highlightColor: scheme.primaryContainer,
+                        leading: _nowPlayingLeading(path),
+                        onPlay: () => unawaited(
+                          _playPaths(
+                            _likes.paths,
+                            index,
+                            listSource: const _PlayingLikes(),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -3527,11 +3898,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     );
   }
 
-  Widget _trackMenuRow(
-    IconData icon,
-    String label, {
-    bool chevron = false,
-  }) {
+  Widget _trackMenuRow(IconData icon, String label, {bool chevron = false}) {
     return Row(
       children: [
         Icon(icon, size: 22),
@@ -3572,10 +3939,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     return library && scope != TrackListScope.localPlaylist;
   }
 
-  bool _trackScopeShowsAddLibraryPlaylist(
-    TrackListScope scope,
-    bool library,
-  ) {
+  bool _trackScopeShowsAddLibraryPlaylist(TrackListScope scope, bool library) {
     return library &&
         (scope == TrackListScope.browse ||
             scope == TrackListScope.likes ||
@@ -3587,7 +3951,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     VoidCallback? onAdd,
   ) {
     return onAdd != null &&
-        (scope == TrackListScope.localPlaylist || scope == TrackListScope.queue);
+        (scope == TrackListScope.localPlaylist ||
+            scope == TrackListScope.queue);
   }
 
   bool _trackScopeShowsRemoveInline(
@@ -3615,17 +3980,19 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }) async {
     final liked = _likes.contains(path);
     final showLike = _trackScopeShowsLike(scope, library);
-    final showAddLibrary =
-        _trackScopeShowsAddLibraryPlaylist(scope, library);
+    final showAddLibrary = _trackScopeShowsAddLibraryPlaylist(scope, library);
     final showAddLocal = _trackScopeShowsAddLocalPlaylist(scope, onAdd);
     final compact = MediaQuery.sizeOf(buttonContext).width < 600;
-    final removeInMenu = onRemove != null &&
+    final removeInMenu =
+        onRemove != null &&
         (compact || !_trackScopeShowsRemoveInline(scope, onRemove));
     final entries = <PopupMenuEntry<void>>[
       PopupMenuItem<void>(
-        onTap: () => unawaited(queueCurrent && _queue.current != null
-            ? _toggle()
-            : Future<void>.microtask(onPlay)),
+        onTap: () => unawaited(
+          queueCurrent && _queue.current != null
+              ? _toggle()
+              : Future<void>.microtask(onPlay),
+        ),
         child: _trackMenuRow(
           activelyPlaying ? Icons.pause : Icons.play_arrow,
           activelyPlaying ? '暂停' : '播放',
@@ -3646,11 +4013,14 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         ),
       if (onDownload != null)
         PopupMenuItem<void>(
-          enabled: downloadStatus is! DownloadRunning &&
+          enabled:
+              downloadStatus is! DownloadRunning &&
               downloadStatus is! DownloadDone,
           onTap: onDownload,
           child: _trackMenuRow(
-            downloadStatus is DownloadDone ? Icons.download_done : Icons.download,
+            downloadStatus is DownloadDone
+                ? Icons.download_done
+                : Icons.download,
             downloadButtonLabel(downloadStatus),
           ),
         ),
@@ -3788,20 +4158,21 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       downloadStatus = const DownloadDone();
     }
     final queueCurrent = _isQueueCurrentTrack(path);
-    final activelyPlaying = queueCurrent &&
+    final activelyPlaying =
+        queueCurrent &&
         (_queue.phase == PlaybackPhase.playing ||
             _queue.phase == PlaybackPhase.loading);
     final scheme = Theme.of(context).colorScheme;
     final titleStyle = highlighted
-        ? Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: scheme.primary,
-          )
+        ? Theme.of(context).textTheme.bodyMedium
+              ?.copyWith(color: scheme.primary)
         : null;
     final hoverColor = scheme.onSurface.withValues(alpha: 0.08);
 
     return Builder(
       builder: (rowContext) {
-        return _TrackRowShell(
+        final selecting = BatchSelectableTrack.active(rowContext);
+        final row = _TrackRowShell(
           onPlay: onPlay,
           highlighted: highlighted,
           highlightColor: highlightColor,
@@ -3854,48 +4225,58 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                     ],
                   ),
                 ),
-                if (!compact && _trackScopeShowsLike(scope, library)) _likeButton(path),
-                if (!compact && onDownload != null)
+                if (!selecting &&
+                    !compact &&
+                    _trackScopeShowsLike(scope, library))
+                  _likeButton(path),
+                if (!selecting && !compact && onDownload != null)
                   _downloadButton(downloadStatus, onDownload),
-                if (!compact && _trackScopeShowsAddLibraryPlaylist(scope, library))
+                if (!selecting &&
+                    !compact &&
+                    _trackScopeShowsAddLibraryPlaylist(scope, library))
                   _actionButton(
                     tooltip: '加入歌单',
                     icon: Icons.playlist_add,
                     onPressed: () => unawaited(_promptAdd(path)),
                   ),
-                if (!compact && _trackScopeShowsAddLocalPlaylist(scope, onAdd))
+                if (!selecting &&
+                    !compact &&
+                    _trackScopeShowsAddLocalPlaylist(scope, onAdd))
                   _actionButton(
                     tooltip: '加入本地歌单',
                     icon: Icons.playlist_add,
                     onPressed: onAdd,
                   ),
-                if (!compact && _trackScopeShowsRemoveInline(scope, onRemove))
+                if (!selecting &&
+                    !compact &&
+                    _trackScopeShowsRemoveInline(scope, onRemove))
                   _actionButton(
                     tooltip: '从歌单移除',
                     icon: Icons.remove_circle_outline,
                     onPressed: onRemove,
                   ),
-                _trackRowMoreButton(
-                  context: context,
-                  path: path,
-                  onPlay: onPlay,
-                  scope: scope,
-                  library: library,
-                  activelyPlaying: activelyPlaying,
-                  queueCurrent: queueCurrent,
-                  onDownload: onDownload,
-                  downloadStatus: downloadStatus,
-                  onRemove: onRemove,
-                  onAdd: onAdd,
-                ),
+                if (!selecting)
+                  _trackRowMoreButton(
+                    context: context,
+                    path: path,
+                    onPlay: onPlay,
+                    scope: scope,
+                    library: library,
+                    activelyPlaying: activelyPlaying,
+                    queueCurrent: queueCurrent,
+                    onDownload: onDownload,
+                    downloadStatus: downloadStatus,
+                    onRemove: onRemove,
+                    onAdd: onAdd,
+                  ),
               ],
             ),
           ),
         );
+        return BatchSelectableTrack(id: path.value, child: row);
       },
     );
   }
-
 }
 
 final class _TrackRowShell extends StatelessWidget {
@@ -4108,7 +4489,9 @@ class _CustomSleepDialogState extends State<_CustomSleepDialog> {
                 onSelected: _onHourSelected,
               ),
               const Padding(
-                padding: EdgeInsets.only(top: _SleepDurationWheel.height * 0.38),
+                padding: EdgeInsets.only(
+                  top: _SleepDurationWheel.height * 0.38,
+                ),
                 child: Text(':', style: TextStyle(fontSize: 28, height: 1)),
               ),
               _SleepDurationWheel(

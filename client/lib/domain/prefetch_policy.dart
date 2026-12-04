@@ -2,6 +2,15 @@ import '../engine/playback_engine.dart';
 import 'queue.dart';
 import 'track.dart';
 
+/// The disk cache fetches original files. Never spend original-file bandwidth
+/// for a queue item that explicitly requested a compressed representation.
+bool canPrefetchOriginal(Track track) {
+  final source = track.source;
+  if (source is! RemoteSource) return false;
+  final quality = source.uri.queryParameters['quality'];
+  return quality == null || quality == 'original';
+}
+
 /// Hysteresis avoids repeatedly starting/stopping a competing network request.
 /// Unknown remote headroom is unsafe; paused/local playback needs no bandwidth.
 final class PrefetchPolicy {

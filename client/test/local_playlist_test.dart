@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:music_client/domain/library_entry.dart';
 import 'package:music_client/domain/library_path.dart';
 import 'package:music_client/domain/likes.dart';
@@ -158,7 +159,10 @@ void main() {
   );
 
   test('import path stays inside the imports directory', () {
-    expect(importFilePath('/docs', 'i1.mp3'), '/docs/imports/i1.mp3');
+    expect(
+      importFilePath('/docs', 'i1.mp3'),
+      p.normalize(p.join('/docs', 'imports', 'i1.mp3')),
+    );
     expect(importFilePath('/docs', '../i1.mp3'), isNull);
     expect(importFilePath('/docs', 'notes.txt'), isNull);
     expect(importFilePath('/docs', '.hidden.mp3'), isNull);

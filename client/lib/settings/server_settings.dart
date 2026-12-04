@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/library_client.dart';
@@ -37,8 +40,25 @@ class ServerSettings {
     }
   }
 
-  /// Bind credentials to the active server at startup, not when editing the
-  /// next-start address while the old server is still active.
+  /// Existing downloads/cache belong to the first configured server. Other
+  /// servers get a stable namespace, so identical relative paths never alias.
+  static Future<String> mediaNamespace(
+    SharedPreferences prefs,
+    Uri? server,
+  ) async {
+    if (server == null) return '';
+    const key = 'media_legacy_server_url';
+    var legacy = prefs.getString(key);
+    if (legacy == null) {
+      legacy = prefs.getString('session_server_url') ?? server.toString();
+      if (!await prefs.setString(key, legacy)) throw StateError('无法保存媒体服务器');
+    }
+    return legacy == server.toString()
+        ? ''
+        : sha256.convert(utf8.encode(server.toString())).toString();
+  }
+
+  /// Bind credentials to the active server before any authenticated request.
   static Future<void> prepareAccess(
     SharedPreferences prefs,
     Uri? server,

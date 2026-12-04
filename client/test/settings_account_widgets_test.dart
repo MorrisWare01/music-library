@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:music_client/catalog/catalog_controller.dart';
 import 'package:music_client/domain/identity.dart';
 import 'package:music_client/domain/sleep_timer.dart';
+import 'package:music_client/domain/stream_quality.dart';
 import 'package:music_client/settings/app_settings.dart';
 import 'package:music_client/update/update_tile.dart';
 import 'package:music_client/widgets/account_entry.dart';
@@ -79,6 +80,29 @@ void main() {
     onArmSleep: presets.add,
     onCustomSleep: () => custom++,
   );
+
+  testWidgets('stream quality selection updates and persists settings', (
+    tester,
+  ) async {
+    await mount(tester, page());
+    expect(find.text('在线播放音质'), findsOneWidget);
+    // Change away from the default first: selecting it is intentionally a no-op.
+    await tester.tap(find.text(StreamQuality.aac128.label));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(appSettingsProvider).streamQuality,
+      StreamQuality.aac128,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(streamQualityPrefKey), 'aac128');
+    await tester.tap(find.text(StreamQuality.aac256.label));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(appSettingsProvider).streamQuality,
+      StreamQuality.aac256,
+    );
+    expect(prefs.getString(streamQualityPrefKey), 'aac256');
+  });
 
   testWidgets(
     'guest settings retain timer and update entries but hide desktop controls',
@@ -169,7 +193,54 @@ void main() {
       isTrue,
     );
     await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    expect(logouts, 0);
+    expect(find.text('确定退出「Ada」的登录吗？退出后将回到游客模式。'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '退出登录'));
+    await tester.pumpAndSettle();
     expect(logouts, 1);
+  });
+
+  testWidgets('cancelling or dismissing logout keeps the account signed in', (
+    tester,
+  ) async {
+    container
+        .read(accountCatalogProvider.notifier)
+        .initialize(const AccountCatalogState(access: signedIn));
+    await mount(tester, page());
+
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(logouts, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(logouts, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('Ada'), findsOneWidget);
+  });
+
+  testWidgets('logout confirmation cannot log out a changed account', (
+    tester,
+  ) async {
+    container
+        .read(accountCatalogProvider.notifier)
+        .initialize(const AccountCatalogState(access: signedIn));
+    await mount(tester, page());
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    container
+        .read(accountCatalogProvider.notifier)
+        .initialize(const AccountCatalogState(access: guest));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, '退出登录'));
+    await tester.pumpAndSettle();
+    expect(logouts, 0);
   });
 
   testWidgets('timer choices fit in one row on a narrow screen', (
@@ -242,28 +313,28 @@ void main() {
     expect(settings, 2);
   });
 
-  testWidgets('rail footer disables login until identity is initialized', (
-    tester,
-  ) async {
-    container
-        .read(accountCatalogProvider.notifier)
-        .initialize(const AccountCatalogState());
-    await mount(tester, AccountRailFooter(onLogin: () => logins++));
-    expect(
-      tester.widget<IconButton>(find.byType(IconButton)).onPressed,
-      isNull,
-    );
-    container
-        .read(accountCatalogProvider.notifier)
-        .initialize(const AccountCatalogState(access: guest));
-    await tester.pump();
-    await tester.tap(find.byTooltip('登录'));
-    expect(logins, 1);
-    container
-        .read(accountCatalogProvider.notifier)
-        .initialize(const AccountCatalogState(access: signedIn));
-    await tester.pump();
-    expect(find.byTooltip('登录'), findsNothing);
-    expect(find.text('Ada'), findsOneWidget);
-  });
+  testWidgets(
+    'rail footer opens mine for uninitialized, guest and signed-in users',
+    (tester) async {
+      container
+          .read(accountCatalogProvider.notifier)
+          .initialize(const AccountCatalogState());
+      await mount(tester, AccountRailFooter(onOpen: () => logins++));
+      await tester.tap(find.byTooltip('我的'));
+      expect(logins, 1);
+      container
+          .read(accountCatalogProvider.notifier)
+          .initialize(const AccountCatalogState(access: guest));
+      await tester.pump();
+      await tester.tap(find.byTooltip('我的'));
+      expect(logins, 2);
+      container
+          .read(accountCatalogProvider.notifier)
+          .initialize(const AccountCatalogState(access: signedIn));
+      await tester.pump();
+      await tester.tap(find.byTooltip('我的'));
+      expect(logins, 3);
+      expect(find.text('Ada'), findsOneWidget);
+    },
+  );
 }

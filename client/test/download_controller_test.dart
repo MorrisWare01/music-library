@@ -90,6 +90,42 @@ void main() {
     },
   );
 
+  test(
+    'server disconnect drains a publishing job and blocks new downloads',
+    () async {
+      storage.publicationGate = Completer<void>();
+      storage.publicationStarted = Completer<void>();
+      final download = controller.start(path, name: 'Old server');
+      await storage.publicationStarted!.future;
+      var disconnected = false;
+      final disconnect = controller.disconnect().then(
+        (_) => disconnected = true,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(disconnected, isFalse);
+      await controller.start(const LibraryPath('other.mp3'), name: 'Blocked');
+      expect(requests, 1);
+      storage.publicationGate!.complete();
+      await disconnect;
+      await download;
+      expect(container.read(downloadProvider).files, isEmpty);
+      expect(container.read(downloadProvider).statuses, isEmpty);
+      expect(await File('${root.path}/song.mp3').exists(), isTrue);
+      storage.publicationGate = null;
+      storage.publicationStarted = null;
+      controller.configure(
+        Uri.parse('http://127.0.0.1:${server.port}'),
+        storage,
+        {},
+      );
+      await controller.start(
+        const LibraryPath('other.mp3'),
+        name: 'New server',
+      );
+      expect(requests, 2);
+    },
+  );
+
   test('pause interrupts an idle response and resume sends Range', () async {
     final received = Completer<void>();
     final release = Completer<void>();

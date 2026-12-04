@@ -103,6 +103,19 @@ void main() {
   });
   tearDown(() => container.dispose());
 
+  test('disconnect invalidates an old server startup response', () async {
+    repository.gate = Completer<CatalogState>();
+    final startup = controller.loadInitial(base);
+    while (repository.fetched.isEmpty) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    await controller.disconnect();
+    repository.gate!.complete(_remote);
+    expect((await startup).applied, isFalse);
+    expect(container.read(accountCatalogProvider).access, isNull);
+    expect(container.read(accountCatalogProvider).likes.paths, isEmpty);
+  });
+
   test('guest migrates legacy data only when remote is empty', () async {
     repository.remote = _empty;
     final result = await controller.loadInitial(base);

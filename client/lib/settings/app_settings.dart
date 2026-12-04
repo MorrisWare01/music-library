@@ -1,14 +1,22 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../domain/stream_quality.dart';
+
+const streamQualityPrefKey = 'stream_quality';
 const closeToTrayPrefKey = 'close_to_tray';
 const playbackVolumePrefKey = 'playback_volume';
 
 class AppSettings {
-  const AppSettings({this.closeToTray = true, this.volume = 70});
+  const AppSettings({
+    this.closeToTray = true,
+    this.volume = 70,
+    this.streamQuality = StreamQuality.aac256,
+  });
 
   final bool closeToTray;
   final double volume;
+  final StreamQuality streamQuality;
 }
 
 /// Keeps the existing preference keys and serializes writes from rapid changes.
@@ -24,6 +32,7 @@ class SettingsRepository {
     final volume = prefs.getDouble(playbackVolumePrefKey) ?? 70;
     return AppSettings(
       closeToTray: prefs.getBool(closeToTrayPrefKey) ?? true,
+      streamQuality: StreamQuality.parse(prefs.getString(streamQualityPrefKey)),
       volume: volume.isFinite ? volume.clamp(0.0, 100.0) : 70,
     );
   }
@@ -41,6 +50,9 @@ class SettingsRepository {
 
   Future<void> setCloseToTray(bool value) =>
       _write((prefs) => prefs.setBool(closeToTrayPrefKey, value));
+
+  Future<void> setStreamQuality(StreamQuality value) =>
+      _write((prefs) => prefs.setString(streamQualityPrefKey, value.wireValue));
 
   Future<void> setVolume(double value) =>
       _write((prefs) => prefs.setDouble(playbackVolumePrefKey, value));
@@ -71,8 +83,22 @@ class AppSettingsController extends Notifier<AppSettings> {
 
   Future<void> setCloseToTray(bool value) {
     _revision++;
-    state = AppSettings(closeToTray: value, volume: state.volume);
+    state = AppSettings(
+      closeToTray: value,
+      volume: state.volume,
+      streamQuality: state.streamQuality,
+    );
     return ref.read(settingsRepositoryProvider).setCloseToTray(value);
+  }
+
+  Future<void> setStreamQuality(StreamQuality value) {
+    _revision++;
+    state = AppSettings(
+      closeToTray: state.closeToTray,
+      volume: state.volume,
+      streamQuality: value,
+    );
+    return ref.read(settingsRepositoryProvider).setStreamQuality(value);
   }
 
   Future<void> setVolume(double value) {
@@ -81,7 +107,11 @@ class AppSettingsController extends Notifier<AppSettings> {
     }
     _revision++;
     final volume = value.clamp(0.0, 100.0);
-    state = AppSettings(closeToTray: state.closeToTray, volume: volume);
+    state = AppSettings(
+      closeToTray: state.closeToTray,
+      volume: volume,
+      streamQuality: state.streamQuality,
+    );
     return ref.read(settingsRepositoryProvider).setVolume(volume);
   }
 }

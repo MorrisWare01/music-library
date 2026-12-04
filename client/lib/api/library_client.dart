@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../domain/identity.dart';
 import '../domain/library_entry.dart';
 import '../domain/library_path.dart';
+import '../domain/stream_quality.dart';
+import '../domain/library_order.dart';
 import '../domain/likes.dart';
 import '../domain/playlists.dart';
 import '../domain/search.dart';
@@ -42,8 +44,17 @@ Uri listUri(Uri base, LibraryPath path) {
   );
 }
 
-Uri audioUri(Uri base, LibraryPath path) {
-  return base.replace(pathSegments: ['v1', 'audio', ...path.segments]);
+Uri audioUri(
+  Uri base,
+  LibraryPath path, {
+  StreamQuality quality = StreamQuality.original,
+}) {
+  return base.replace(
+    pathSegments: ['v1', 'audio', ...path.segments],
+    queryParameters: quality == StreamQuality.original
+        ? const <String, String>{}
+        : {'quality': quality.wireValue},
+  );
 }
 
 Uri searchUri(Uri base, String query) {
@@ -135,6 +146,39 @@ class LibraryClient {
 
   Future<LibrarySearch> fetchSearch(Uri base, String query) async =>
       LibrarySearch.parse(jsonDecode(await _request(searchUri(base, query))));
+
+  Future<LibraryOrder> fetchLibraryOrder(
+    Uri base,
+    CatalogAccess access,
+    LibraryPath path,
+  ) async => LibraryOrder.parse(
+    jsonDecode(
+      await _request(
+        base.replace(
+          pathSegments: const ['v1', 'library-order'],
+          queryParameters: {'path': path.value},
+        ),
+        access: access,
+      ),
+    ),
+  );
+
+  Future<void> saveLibraryOrder(
+    Uri base,
+    CatalogAccess access,
+    LibraryPath path,
+    LibraryOrder order,
+  ) async {
+    await _request(
+      base.replace(
+        pathSegments: const ['v1', 'library-order'],
+        queryParameters: {'path': path.value},
+      ),
+      method: 'PUT',
+      access: access,
+      data: order.toJson(),
+    );
+  }
 
   Future<CatalogState> fetchCatalog(Uri base, CatalogAccess access) async =>
       parseCatalog(jsonDecode(await _request(stateUri(base), access: access)));

@@ -14,7 +14,7 @@ void main() {
             body: TextButton(
               onPressed: () => showDialog<void>(
                 context: context,
-                builder: (_) => ServerAddressDialog(restartRequired: restart),
+                builder: (_) => ServerAddressDialog(reconnectRequired: restart),
               ),
               child: const Text('open'),
             ),
@@ -64,8 +64,20 @@ void main() {
     );
   });
 
-  testWidgets('editing explains restart semantics', (tester) async {
+  testWidgets('editing confirms automatic reconnect and its consequences', (
+    tester,
+  ) async {
     await open(tester, restart: true);
-    expect(find.textContaining('保存后请完全退出'), findsOneWidget);
+    expect(find.textContaining('停止当前播放和下载'), findsOneWidget);
+    expect(find.text('确认并重新连接'), findsOneWidget);
+    expect(find.textContaining('完全退出'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'http://localhost:18473');
+    await tester.tap(find.text('确认并重新连接'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ServerAddressDialog), findsNothing);
+    expect(
+      (await SharedPreferences.getInstance()).getString('server_url'),
+      'http://localhost:18473',
+    );
   });
 }

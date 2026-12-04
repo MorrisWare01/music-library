@@ -12,6 +12,7 @@ final class UserDownloadStore {
     required this._appDataDir,
     this._fileMusicRoot,
     this._android,
+    this._namespace = '',
     Set<String>? userDownloadKeys,
   }) : _userDownloadKeys = userDownloadKeys ?? {};
 
@@ -20,25 +21,46 @@ final class UserDownloadStore {
   final AndroidDownloadStore? _android;
   final Set<String> _userDownloadKeys;
 
-  static String get _directoryName =>
-      Platform.isMacOS ? macOSDownloadDirName : downloadLibraryDirName;
+  final String _namespace;
+  String get _directoryName {
+    final name = Platform.isMacOS
+        ? macOSDownloadDirName
+        : downloadLibraryDirName;
+    return _namespace.isEmpty ? name : p.join(name, 'servers', _namespace);
+  }
 
-  static Future<UserDownloadStore> open(String appDataDir) async {
+  String _storedKey(String key) =>
+      _namespace.isEmpty ? key : 'servers/$_namespace/$key';
+  String? _relativeKey(String key) {
+    if (_namespace.isEmpty) return key.startsWith('servers/') ? null : key;
+    final prefix = 'servers/$_namespace/';
+    return key.startsWith(prefix) ? key.substring(prefix.length) : null;
+  }
+
+  static Future<UserDownloadStore> open(
+    String appDataDir, {
+    String namespace = '',
+  }) async {
     if (Platform.isAndroid) {
       final android = AndroidDownloadStore();
-      final entries = await android.scan();
-      final keys = {for (final e in entries) e.relativePath};
-      return UserDownloadStore._(
+      final store = UserDownloadStore._(
         appDataDir: appDataDir,
         android: android,
-        userDownloadKeys: keys,
+        namespace: namespace,
       );
+      await store.scanPlayablePaths();
+      return store;
     }
     final music = await resolveSystemMusicDirectory();
+    final store = UserDownloadStore._(
+      appDataDir: appDataDir,
+      fileMusicRoot: music,
+      namespace: namespace,
+    );
     await Directory(
-      downloadLibraryRoot(music, directoryName: _directoryName),
+      downloadLibraryRoot(music, directoryName: store._directoryName),
     ).create(recursive: true);
-    return UserDownloadStore._(appDataDir: appDataDir, fileMusicRoot: music);
+    return store;
   }
 
   bool get usesMediaStore => _android != null;
@@ -48,10 +70,15 @@ final class UserDownloadStore {
   Future<Map<String, String>> scanPlayablePaths() async {
     if (_android != null) {
       final entries = await _android.scan();
+      final paths = <String, String>{};
+      for (final entry in entries) {
+        final key = _relativeKey(entry.relativePath);
+        if (key != null) paths[key] = entry.uri;
+      }
       _userDownloadKeys
         ..clear()
-        ..addAll(entries.map((e) => e.relativePath));
-      return {for (final e in entries) e.relativePath: e.uri};
+        ..addAll(paths.keys);
+      return paths;
     }
     final root = _fileMusicRoot;
     if (root == null) {
@@ -64,7 +91,10 @@ final class UserDownloadStore {
       return const {};
     }
     final out = <String, String>{};
-    await for (final entity in libraryRoot.list(recursive: true, followLinks: false)) {
+    await for (final entity in libraryRoot.list(
+      recursive: true,
+      followLinks: false,
+    )) {
       if (entity is! File) {
         continue;
       }
@@ -74,6 +104,7 @@ final class UserDownloadStore {
       }
       final rel = p.relative(full, from: libraryRoot.path);
       final key = rel.split(p.separator).join('/');
+      if (_namespace.isEmpty && key.startsWith('servers/')) continue;
       out[key] = full;
       _userDownloadKeys.add(key);
     }
@@ -121,10 +152,13 @@ final class UserDownloadStore {
     return dest != null && localPath == dest;
   }
 
-  Future<String?> finalizeDownload(String relativePath, String partialPath) async {
+  Future<String?> finalizeDownload(
+    String relativePath,
+    String partialPath,
+  ) async {
     if (_android != null) {
       final uri = await _android.publish(
-        relativePath: relativePath,
+        relativePath: _storedKey(relativePath),
         tempPath: partialPath,
       );
       final partialFile = File(partialPath);
@@ -153,7 +187,7 @@ final class UserDownloadStore {
       }
     }
     if (_android != null) {
-      await _android.delete(relativePath);
+      await _android.delete(_storedKey(relativePath));
       _userDownloadKeys.remove(relativePath);
       return;
     }
