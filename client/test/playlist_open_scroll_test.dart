@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -439,6 +440,129 @@ void main() {
         _isVisible(tester, _trackInDetail('local_t028.mp3')),
         isTrue,
         reason: 'current local track should be visible after opening',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Windows library playlist reveals current track with shrinkWrap row height',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final paths = _paths(40);
+      final current = paths[28];
+      final container = await openApp(tester);
+      container
+          .read(accountCatalogProvider.notifier)
+          .update(
+            playlists: PlaylistsState([
+              Playlist(id: 'long', name: '长列表', tracks: paths),
+            ]),
+          );
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: _tracks(paths),
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('长列表'));
+      await tester.pumpAndSettle();
+
+      final currentName = current.segments.last;
+      expect(
+        _isVisible(tester, _trackInDetail(currentName)),
+        isTrue,
+        reason:
+            'Windows shrinkWrap library rows are shorter than 53px; '
+            'current track must still enter the viewport',
+      );
+      final offset =
+          tester.state<ScrollableState>(_detailList()).position.pixels;
+      expect(
+        offset < 28 * 53.0 - 1,
+        isTrue,
+        reason:
+            'must not use the Android padded 53px stride on Windows '
+            '(offset=$offset)',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Windows local playlist reveals current track with shrinkWrap row height',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      final ids = [
+        for (var i = 0; i < 40; i++) 't${i.toString().padLeft(3, '0')}',
+      ];
+      final tracks = [
+        for (final id in ids)
+          ImportedTrack(
+            id: id,
+            name: 'local_$id.mp3',
+            fileName: '$id.mp3',
+          ),
+      ];
+      final container = await openApp(tester);
+      container
+          .read(accountCatalogProvider.notifier)
+          .update(
+            local: LocalCatalog(
+              tracks: tracks,
+              playlists: [
+                LocalPlaylist(
+                  id: 'local-long',
+                  name: '本地长列表',
+                  trackIds: ids,
+                ),
+              ],
+            ),
+          );
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: [
+                for (final track in tracks)
+                  Track(
+                    name: track.name,
+                    relativePath: importedTrackPath(track.id)!,
+                    source: RemoteSource(
+                      Uri.parse('https://example.test/${track.id}'),
+                    ),
+                  ),
+              ],
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('本地长列表'));
+      await tester.pumpAndSettle();
+
+      expect(
+        _isVisible(tester, _trackInDetail('local_t028.mp3')),
+        isTrue,
+        reason:
+            'Windows local rows differ from library rows; '
+            'current track must still enter the viewport',
       );
 
       await tester.pumpWidget(const SizedBox.shrink());
