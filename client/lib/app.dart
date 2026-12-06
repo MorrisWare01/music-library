@@ -199,9 +199,12 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   _PlayingListSource? _playingListSource;
   String? _playingLibraryPlaylistId;
   String? _playingLocalPlaylistId;
-  final ScrollController _queueScroll = ScrollController();
+  ScrollController _queueScroll = ScrollController();
   final ScrollController _playlistDetailScroll = ScrollController();
+  final GlobalKey _queueRowMeasureKey = GlobalKey();
   final GlobalKey _playlistRowMeasureKey = GlobalKey();
+  double? _queueRowStride;
+  bool _queueRevealReady = true;
   String? _playlistRevealKey;
   bool _persistSessionPlaybackScheduled = false;
   bool _restoringSessionPlayback = false;
@@ -1815,11 +1818,14 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
 
   void _toggleQueueView() {
     final opening = !_viewingQueue;
-    setState(() => _viewingQueue = opening);
-    if (opening) {
-      if (_queueScroll.hasClients) {
-        _queueScroll.jumpTo(0);
+    setState(() {
+      _viewingQueue = opening;
+      if (opening) {
+        _prepareQueueReveal();
       }
+    });
+    if (opening) {
+      _scheduleRevealQueue();
       unawaited(
         _refreshPlayingList().whenComplete(() {
           if (mounted && _viewingQueue) {
@@ -1830,28 +1836,79 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     }
   }
 
+  /// Seat the queue scroller on the current row before the list paints.
+  ///
+  /// Without a measured stride the list stays invisible until the first
+  /// post-frame reveal so the top row does not flash.
+  void _prepareQueueReveal() {
+    if (_queue.items.isEmpty) {
+      _queueRevealReady = true;
+      return;
+    }
+    final stride = _queueRowStride;
+    final index = _queue.index.clamp(0, _queue.items.length - 1);
+    final initialOffset = stride == null ? 0.0 : index * stride;
+    if (_queueScroll.hasClients) {
+      _queueScroll.jumpTo(
+        initialOffset.clamp(0.0, _queueScroll.position.maxScrollExtent),
+      );
+    } else {
+      _queueScroll.dispose();
+      _queueScroll = ScrollController(initialScrollOffset: initialOffset);
+    }
+    _queueRevealReady = stride != null;
+  }
+
+  void _markQueueRevealReady() {
+    if (!mounted || _queueRevealReady) {
+      return;
+    }
+    setState(() => _queueRevealReady = true);
+  }
+
   void _scheduleRevealQueue([int attempt = 0]) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          (!_viewingQueue && !_mobileQueueOpen) ||
-          _queue.items.isEmpty) {
+      if (!mounted || (!_viewingQueue && !_mobileQueueOpen)) {
+        return;
+      }
+      if (_queue.items.isEmpty) {
+        _markQueueRevealReady();
         return;
       }
       if (!_queueScroll.hasClients ||
           !_queueScroll.position.hasContentDimensions) {
         if (attempt < 8) {
           _scheduleRevealQueue(attempt + 1);
+        } else {
+          _markQueueRevealReady();
         }
         return;
       }
       final position = _queueScroll.position;
-      final index = _queue.index.clamp(0, _queue.items.length - 1);
-      const rowStride = 53.0;
-      final offset = (index * rowStride).clamp(0.0, position.maxScrollExtent);
-      if ((position.pixels - offset).abs() < 1) {
+      if (position.maxScrollExtent <= 0) {
+        _markQueueRevealReady();
         return;
       }
-      _queueScroll.jumpTo(offset);
+      final rowBox =
+          _queueRowMeasureKey.currentContext?.findRenderObject() as RenderBox?;
+      if (rowBox == null || !rowBox.hasSize) {
+        if (attempt < 8) {
+          _scheduleRevealQueue(attempt + 1);
+        } else {
+          _markQueueRevealReady();
+        }
+        return;
+      }
+      final index = _queue.index.clamp(0, _queue.items.length - 1);
+      // Divider(height: 1) between rows; measure the first built row so
+      // Android padded and Windows shrinkWrap strides both stay accurate.
+      final rowStride = rowBox.size.height + 1.0;
+      _queueRowStride = rowStride;
+      final offset = (index * rowStride).clamp(0.0, position.maxScrollExtent);
+      if ((position.pixels - offset).abs() >= 1) {
+        _queueScroll.jumpTo(offset);
+      }
+      _markQueueRevealReady();
     });
   }
 
@@ -2506,6 +2563,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     setState(() {
       _viewingQueue = false;
       _mobileQueueOpen = true;
+      _prepareQueueReveal();
     });
     _scheduleRevealQueue();
     await _refreshPlayingList();
@@ -2907,35 +2965,45 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
           Expanded(
             child: items.isEmpty
                 ? const Center(child: Text('未在播放'))
-                : ListView.separated(
-                    controller: _queueScroll,
-                    padding: EdgeInsets.zero,
-                    itemCount: items.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final track = items[index];
-                      final current = index == _queue.index;
-                      final imported = importedTrackId(track.relativePath);
-                      final parent = track.relativePath.parent?.value;
-                      final place = imported != null
-                          ? '本地'
-                          : ((parent == null || parent.isEmpty)
-                                ? null
-                                : parent);
-                      return _trackRow(
-                        scope: TrackListScope.queue,
-                        name: track.name,
-                        path: track.relativePath,
-                        subtitle: place,
-                        highlighted: current,
-                        highlightColor: scheme.primaryContainer,
-                        leading: _queueTrackLeading(index, current, scheme),
-                        onPlay: () => unawaited(_playQueueIndex(index)),
-                        onAdd: imported == null
-                            ? null
-                            : () => unawaited(_promptAddLocal(imported)),
-                      );
-                    },
+                : Opacity(
+                    opacity: _queueRevealReady ? 1 : 0,
+                    child: ListView.separated(
+                      controller: _queueScroll,
+                      padding: EdgeInsets.zero,
+                      itemCount: items.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final track = items[index];
+                        final current = index == _queue.index;
+                        final imported = importedTrackId(track.relativePath);
+                        final parent = track.relativePath.parent?.value;
+                        final place = imported != null
+                            ? '本地'
+                            : ((parent == null || parent.isEmpty)
+                                  ? null
+                                  : parent);
+                        final row = _trackRow(
+                          scope: TrackListScope.queue,
+                          name: track.name,
+                          path: track.relativePath,
+                          subtitle: place,
+                          highlighted: current,
+                          highlightColor: scheme.primaryContainer,
+                          leading: _queueTrackLeading(index, current, scheme),
+                          onPlay: () => unawaited(_playQueueIndex(index)),
+                          onAdd: imported == null
+                              ? null
+                              : () => unawaited(_promptAddLocal(imported)),
+                        );
+                        if (index != 0) {
+                          return row;
+                        }
+                        return KeyedSubtree(
+                          key: _queueRowMeasureKey,
+                          child: row,
+                        );
+                      },
+                    ),
                   ),
           ),
         ],

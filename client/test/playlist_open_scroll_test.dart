@@ -266,6 +266,12 @@ void main() {
       expect(find.text('正在播放 · 40 首'), findsOneWidget);
 
       final currentName = current.segments.last;
+      expect(
+        _isVisible(tester, _trackInDetail(currentName)),
+        isTrue,
+        reason: 'first queue open should reveal current track',
+      );
+
       await _scrollDetailTo(tester, 0);
       expect(_trackInDetail(currentName), findsNothing);
 
@@ -286,6 +292,111 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'opening queue does not paint the top row before revealing current',
+    (tester) async {
+      final paths = _paths(40);
+      final current = paths[28];
+      final container = await openApp(tester);
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: _tracks(paths),
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('播放列表'));
+      // First frame after open: list may still be settling; it must not be
+      // shown at the top while the current track is elsewhere.
+      await tester.pump();
+
+      final opacityFinder = find.descendant(
+        of: find.byType(BatchTrackSelection),
+        matching: find.byType(Opacity),
+      );
+      expect(opacityFinder, findsOneWidget);
+      final firstOpacity = tester.widget<Opacity>(opacityFinder).opacity;
+      final currentName = current.segments.last;
+      if (firstOpacity > 0) {
+        expect(
+          _isVisible(tester, _trackInDetail(currentName)),
+          isTrue,
+          reason: 'if the list is painted, current must already be in view',
+        );
+        expect(_isVisible(tester, _trackInDetail('track_000.mp3')), isFalse);
+      }
+
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 16; i++) {
+        await tester.pump();
+      }
+      expect(tester.widget<Opacity>(opacityFinder).opacity, 1);
+      expect(_isVisible(tester, _trackInDetail(currentName)), isTrue);
+      expect(_isVisible(tester, _trackInDetail('track_000.mp3')), isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Windows queue reveals current track with measured row height',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      final paths = _paths(40);
+      final current = paths[28];
+      final container = await openApp(tester);
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: _tracks(paths),
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('播放列表'));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 16; i++) {
+        await tester.pump();
+      }
+
+      final currentName = current.segments.last;
+      expect(
+        _isVisible(tester, _trackInDetail(currentName)),
+        isTrue,
+        reason:
+            'Windows queue rows are shorter than 53px; '
+            'current track must still enter the viewport',
+      );
+      final offset =
+          tester.state<ScrollableState>(_detailList()).position.pixels;
+      expect(
+        offset < 28 * 53.0 - 1,
+        isTrue,
+        reason:
+            'must not use the Android padded 53px stride on Windows '
+            '(offset=$offset)',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 
