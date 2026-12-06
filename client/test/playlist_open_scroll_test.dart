@@ -1,0 +1,289 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:music_client/app.dart';
+import 'package:music_client/catalog/catalog_controller.dart';
+import 'package:music_client/domain/identity.dart';
+import 'package:music_client/domain/library_path.dart';
+import 'package:music_client/domain/playlists.dart';
+import 'package:music_client/domain/queue.dart';
+import 'package:music_client/domain/track.dart';
+import 'package:music_client/engine/playback_engine.dart';
+import 'package:music_client/session/now_playing.dart';
+import 'package:music_client/session/playback_session.dart';
+import 'package:music_client/session/playback_state.dart';
+import 'package:music_client/widgets/batch_track_selection.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Engine implements PlaybackEngine {
+  @override
+  Stream<PlaybackSnapshot> get snapshots => const Stream.empty();
+  @override
+  double get volume => 70;
+  @override
+  Future<void> dispose() async {}
+  @override
+  Future<void> pause() async {}
+  @override
+  Future<void> play() async {}
+  @override
+  Future<void> seek(Duration position) async {}
+  @override
+  Future<void> setPlaybackMode(PlaybackMode mode) async {}
+  @override
+  Future<void> setQueue(List<Track> tracks, int index) async {}
+  @override
+  Future<void> setVolume(double percent) async {}
+  @override
+  Future<void> skipBy(int delta) async {}
+}
+
+class _Session implements PlaybackSession {
+  @override
+  Future<SessionPermission> start(
+    void Function(SessionCommand command) onCommand,
+  ) async => SessionPermission.unavailable;
+  @override
+  Future<void> sync(PlaybackSnapshot snapshot) async {}
+  @override
+  Future<void> dispose() async {}
+}
+
+List<LibraryPath> _paths(int count) => [
+  for (var i = 0; i < count; i++)
+    LibraryPath('album/track_${i.toString().padLeft(3, '0')}.mp3'),
+];
+
+List<Track> _tracks(List<LibraryPath> paths) => [
+  for (final path in paths)
+    Track(
+      name: path.segments.last,
+      relativePath: path,
+      source: RemoteSource(Uri.parse('https://example.test/${path.value}')),
+    ),
+];
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(paths, (_) => Completer<String?>().future);
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(paths, null);
+    });
+    const tray = MethodChannel('tray_manager');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(tray, (_) async => null);
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(tray, null);
+    });
+  });
+
+  Future<ProviderContainer> openApp(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MusicApp(engine: _Engine(), session: _Session()));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MusicHome)),
+    );
+    container
+        .read(accountCatalogProvider.notifier)
+        .initialize(
+          const AccountCatalogState(
+            access: CatalogAccess(deviceId: 'test-device'),
+          ),
+        );
+    await tester.pumpAndSettle();
+    return container;
+  }
+
+  Finder _detailList() {
+    final matches = find
+        .descendant(
+          of: find.byType(BatchTrackSelection),
+          matching: find.byType(Scrollable),
+        )
+        .evaluate()
+        .where((element) {
+          final widget = element.widget as Scrollable;
+          return widget.axisDirection == AxisDirection.down ||
+              widget.axisDirection == AxisDirection.up;
+        })
+        .toList();
+    expect(matches, hasLength(1));
+    return find.byWidget(matches.single.widget);
+  }
+
+  Finder _trackInDetail(String name) => find.descendant(
+    of: find.byType(BatchTrackSelection),
+    matching: find.text(name),
+  );
+
+  bool _isVisible(WidgetTester tester, Finder row) {
+    if (row.evaluate().isEmpty) return false;
+    final list = _detailList();
+    return tester.getRect(list).overlaps(tester.getRect(row));
+  }
+
+  Future<void> _scrollDetailTo(WidgetTester tester, double offset) async {
+    final list = _detailList();
+    final state = tester.state<ScrollableState>(list);
+    state.position.jumpTo(
+      offset.clamp(0.0, state.position.maxScrollExtent),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'opening playlist scrolls current playing track into view',
+    (tester) async {
+      final paths = _paths(40);
+      final current = paths[28];
+      final container = await openApp(tester);
+      container
+          .read(accountCatalogProvider.notifier)
+          .update(
+            playlists: PlaylistsState([
+              Playlist(id: 'long', name: '长列表', tracks: paths),
+            ]),
+          );
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: _tracks(paths),
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('长列表'));
+      await tester.pumpAndSettle();
+
+      final currentName = current.segments.last;
+      expect(
+        _isVisible(tester, _trackInDetail(currentName)),
+        isTrue,
+        reason: 'current track should be visible after opening playlist',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'reopening playlist locates current track instead of prior scroll offset',
+    (tester) async {
+      final paths = _paths(40);
+      final current = paths[28];
+      final container = await openApp(tester);
+      container
+          .read(accountCatalogProvider.notifier)
+          .update(
+            playlists: PlaylistsState([
+              Playlist(id: 'long', name: '长列表', tracks: paths),
+            ]),
+          );
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: _tracks(paths),
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('长列表'));
+      await tester.pumpAndSettle();
+
+      final currentName = current.segments.last;
+      // Park at a non-zero offset where the current track stays off-screen.
+      await _scrollDetailTo(tester, 300);
+      expect(_trackInDetail(currentName), findsNothing);
+      final parkedOffset =
+          tester.state<ScrollableState>(_detailList()).position.pixels;
+
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('长列表'));
+      await tester.pumpAndSettle();
+
+      expect(
+        _isVisible(tester, _trackInDetail(currentName)),
+        isTrue,
+        reason: 'reopen must reveal current track, not prior scroll offset',
+      );
+      final reopenedOffset =
+          tester.state<ScrollableState>(_detailList()).position.pixels;
+      expect(
+        (reopenedOffset - parkedOffset).abs() > 1,
+        isTrue,
+        reason: 'must not restore the parked scroll offset ($parkedOffset)',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'opening queue reveals current track instead of prior scroll offset',
+    (tester) async {
+      final paths = _paths(40);
+      final current = paths[28];
+      final container = await openApp(tester);
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: _tracks(paths),
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('播放列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('正在播放 · 40 首'), findsOneWidget);
+
+      final currentName = current.segments.last;
+      await _scrollDetailTo(tester, 0);
+      expect(_trackInDetail(currentName), findsNothing);
+
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('播放列表'));
+      // Allow refresh + post-frame reveal attempts.
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 16; i++) {
+        await tester.pump();
+      }
+
+      expect(
+        _isVisible(tester, _trackInDetail(currentName)),
+        isTrue,
+        reason: 'queue reopen should reveal current track',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+}
