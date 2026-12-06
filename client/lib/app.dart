@@ -200,6 +200,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   String? _playingLibraryPlaylistId;
   String? _playingLocalPlaylistId;
   final ScrollController _queueScroll = ScrollController();
+  final ScrollController _playlistDetailScroll = ScrollController();
+  String? _playlistRevealKey;
   bool _persistSessionPlaybackScheduled = false;
   bool _restoringSessionPlayback = false;
   Timer? _playbackSaveTimer;
@@ -351,6 +353,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       controller.dispose();
     }
     _queueScroll.dispose();
+    _playlistDetailScroll.dispose();
     if (desktopTraySupported) {
       DesktopTray.unbind(refreshTray: !isDebugHotMainRestart);
     }
@@ -1851,6 +1854,86 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     });
   }
 
+  void _syncPlaylistReveal() {
+    final key = _openLocalId != null
+        ? 'l:$_openLocalId'
+        : _openPlaylistId != null
+        ? 'p:$_openPlaylistId'
+        : null;
+    if (key == _playlistRevealKey) {
+      return;
+    }
+    _playlistRevealKey = key;
+    if (key != null) {
+      _scheduleRevealPlaylist();
+    }
+  }
+
+  void _scheduleRevealPlaylist([int attempt = 0]) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _playlistRevealKey == null) {
+        return;
+      }
+      final index = _openPlaylistCurrentIndex();
+      if (index == null) {
+        return;
+      }
+      if (!_playlistDetailScroll.hasClients ||
+          !_playlistDetailScroll.position.hasContentDimensions) {
+        if (attempt < 8) {
+          _scheduleRevealPlaylist(attempt + 1);
+        }
+        return;
+      }
+      final position = _playlistDetailScroll.position;
+      const rowStride = 53.0;
+      final offset = (index * rowStride).clamp(0.0, position.maxScrollExtent);
+      if ((position.pixels - offset).abs() < 1) {
+        return;
+      }
+      _playlistDetailScroll.jumpTo(offset);
+    });
+  }
+
+  int? _openPlaylistCurrentIndex() {
+    final currentPath = _queue.current?.relativePath.value;
+    if (currentPath == null) {
+      return null;
+    }
+    final localId = _openLocalId;
+    if (localId != null) {
+      final playlist = _local.findPlaylist(localId);
+      if (playlist == null) {
+        return null;
+      }
+      final query = _playlistDetailSearch.text.trim().toLowerCase();
+      final ids = [
+        for (final id in playlist.trackIds)
+          if (query.isEmpty ||
+              (_local.track(id)?.name.toLowerCase().contains(query) ?? false))
+            id,
+      ];
+      for (var i = 0; i < ids.length; i++) {
+        final relative = importedTrackPath(ids[i]);
+        if (relative != null && relative.value == currentPath) {
+          return i;
+        }
+      }
+      return null;
+    }
+    final libraryId = _openPlaylistId;
+    if (libraryId == null) {
+      return null;
+    }
+    final playlist = _playlistById(libraryId);
+    if (playlist == null) {
+      return null;
+    }
+    final tracks = filterTracks(playlist.tracks, _playlistDetailSearch.text);
+    final index = tracks.indexWhere((path) => path.value == currentPath);
+    return index < 0 ? null : index;
+  }
+
   String? _playingListSourceLabel() {
     return switch (_playingListSource) {
       _PlayingPlaylist(:final playlistId) =>
@@ -2212,6 +2295,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         _queue.phase == PlaybackPhase.playing ||
         _queue.phase == PlaybackPhase.loading;
     final current = _queue.current;
+    _syncPlaylistReveal();
     return Stack(
       children: [
         LayoutBuilder(
@@ -3228,6 +3312,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                     ),
                   )
                 : ListView.separated(
+                    controller: _playlistDetailScroll,
                     itemCount: tracks.length,
                     separatorBuilder: (_, __) => const Divider(height: 1),
                     itemBuilder: (context, index) {
@@ -3351,6 +3436,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
             child: ids.isEmpty
                 ? Center(child: Text(folded.isEmpty ? '这个歌单是空的' : '没有匹配的曲子'))
                 : ListView.separated(
+                    controller: _playlistDetailScroll,
                     itemCount: ids.length,
                     separatorBuilder: (_, __) => const Divider(height: 1),
                     itemBuilder: (context, index) {

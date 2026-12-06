@@ -8,6 +8,7 @@ import 'package:music_client/app.dart';
 import 'package:music_client/catalog/catalog_controller.dart';
 import 'package:music_client/domain/identity.dart';
 import 'package:music_client/domain/library_path.dart';
+import 'package:music_client/domain/local_playlist.dart';
 import 'package:music_client/domain/playlists.dart';
 import 'package:music_client/domain/queue.dart';
 import 'package:music_client/domain/track.dart';
@@ -280,6 +281,164 @@ void main() {
         _isVisible(tester, _trackInDetail(currentName)),
         isTrue,
         reason: 'queue reopen should reveal current track',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'opening playlist does not scroll when current track is not in the list',
+    (tester) async {
+      final paths = _paths(40);
+      final other = [
+        for (var i = 0; i < 40; i++)
+          LibraryPath('other/song_${i.toString().padLeft(3, '0')}.mp3'),
+      ];
+      final container = await openApp(tester);
+      container
+          .read(accountCatalogProvider.notifier)
+          .update(
+            playlists: PlaylistsState([
+              Playlist(id: 'long', name: '长列表', tracks: paths),
+            ]),
+          );
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: _tracks(other),
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('长列表'));
+      await tester.pumpAndSettle();
+
+      expect(_isVisible(tester, _trackInDetail('track_000.mp3')), isTrue);
+      expect(_isVisible(tester, _trackInDetail('track_028.mp3')), isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets('opening an empty playlist does not scroll', (tester) async {
+    final container = await openApp(tester);
+    container
+        .read(accountCatalogProvider.notifier)
+        .update(
+          playlists: PlaylistsState([
+            const Playlist(id: 'empty', name: '空歌单', tracks: []),
+          ]),
+        );
+    container
+        .read(playbackStateProvider.notifier)
+        .setQueue(
+          QueueState(
+            index: 0,
+            phase: PlaybackPhase.paused,
+            mode: PlaybackMode.sequence,
+            items: _tracks(_paths(1)),
+          ),
+        );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('空歌单'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('这个歌单是空的'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+    'opening playlist stays put when nothing is playing',
+    (tester) async {
+      final paths = _paths(40);
+      final container = await openApp(tester);
+      container
+          .read(accountCatalogProvider.notifier)
+          .update(
+            playlists: PlaylistsState([
+              Playlist(id: 'long', name: '长列表', tracks: paths),
+            ]),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('长列表'));
+      await tester.pumpAndSettle();
+
+      expect(_isVisible(tester, _trackInDetail('track_000.mp3')), isTrue);
+      expect(_isVisible(tester, _trackInDetail('track_028.mp3')), isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'opening local playlist scrolls current playing track into view',
+    (tester) async {
+      final ids = [
+        for (var i = 0; i < 40; i++) 't${i.toString().padLeft(3, '0')}',
+      ];
+      final tracks = [
+        for (final id in ids)
+          ImportedTrack(
+            id: id,
+            name: 'local_$id.mp3',
+            fileName: '$id.mp3',
+          ),
+      ];
+      final container = await openApp(tester);
+      container
+          .read(accountCatalogProvider.notifier)
+          .update(
+            local: LocalCatalog(
+              tracks: tracks,
+              playlists: [
+                LocalPlaylist(
+                  id: 'local-long',
+                  name: '本地长列表',
+                  trackIds: ids,
+                ),
+              ],
+            ),
+          );
+      container
+          .read(playbackStateProvider.notifier)
+          .setQueue(
+            QueueState(
+              index: 28,
+              phase: PlaybackPhase.paused,
+              mode: PlaybackMode.sequence,
+              items: [
+                for (final track in tracks)
+                  Track(
+                    name: track.name,
+                    relativePath: importedTrackPath(track.id)!,
+                    source: RemoteSource(
+                      Uri.parse('https://example.test/${track.id}'),
+                    ),
+                  ),
+              ],
+            ),
+          );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('本地长列表'));
+      await tester.pumpAndSettle();
+
+      expect(
+        _isVisible(tester, _trackInDetail('local_t028.mp3')),
+        isTrue,
+        reason: 'current local track should be visible after opening',
       );
 
       await tester.pumpWidget(const SizedBox.shrink());
