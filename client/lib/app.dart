@@ -201,6 +201,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   String? _playingLocalPlaylistId;
   final ScrollController _queueScroll = ScrollController();
   final ScrollController _playlistDetailScroll = ScrollController();
+  final GlobalKey _playlistRowMeasureKey = GlobalKey();
   String? _playlistRevealKey;
   bool _persistSessionPlaybackScheduled = false;
   bool _restoringSessionPlayback = false;
@@ -1886,7 +1887,21 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         return;
       }
       final position = _playlistDetailScroll.position;
-      const rowStride = 53.0;
+      if (position.maxScrollExtent <= 0) {
+        return;
+      }
+      final rowBox =
+          _playlistRowMeasureKey.currentContext?.findRenderObject()
+              as RenderBox?;
+      if (rowBox == null || !rowBox.hasSize) {
+        if (attempt < 8) {
+          _scheduleRevealPlaylist(attempt + 1);
+        }
+        return;
+      }
+      // Divider(height: 1) between rows; measure the first built row so
+      // Android padded and Windows shrinkWrap strides both stay accurate.
+      final rowStride = rowBox.size.height + 1.0;
       final offset = (index * rowStride).clamp(0.0, position.maxScrollExtent);
       if ((position.pixels - offset).abs() < 1) {
         return;
@@ -3320,7 +3335,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                       final current = _isQueueCurrentTrack(path);
                       final removable =
                           !liked && playlist.id != _downloadedPlaylistId;
-                      return _trackRow(
+                      final row = _trackRow(
                         scope: TrackListScope.libraryPlaylist,
                         name: path.segments.last,
                         path: path,
@@ -3338,6 +3353,13 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                         onRemove: removable
                             ? () => unawaited(_removeTrack(playlist.id, path))
                             : null,
+                      );
+                      if (index != 0) {
+                        return row;
+                      }
+                      return KeyedSubtree(
+                        key: _playlistRowMeasureKey,
+                        child: row,
                       );
                     },
                   ),
@@ -3447,7 +3469,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                         return const SizedBox.shrink();
                       }
                       final current = _isQueueCurrentTrack(relative);
-                      return _trackRow(
+                      final row = _trackRow(
                         scope: TrackListScope.localPlaylist,
                         name: song.name,
                         path: relative,
@@ -3459,6 +3481,13 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                         onRemove: () =>
                             unawaited(_removeImported(playlist.id, id)),
                         onAdd: () => unawaited(_promptAddLocal(id)),
+                      );
+                      if (index != 0) {
+                        return row;
+                      }
+                      return KeyedSubtree(
+                        key: _playlistRowMeasureKey,
+                        child: row,
                       );
                     },
                   ),

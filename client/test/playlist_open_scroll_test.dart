@@ -451,7 +451,9 @@ void main() {
     'Windows library playlist reveals current track with shrinkWrap row height',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+      });
 
       final paths = _paths(40);
       final current = paths[28];
@@ -498,6 +500,7 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 
@@ -505,7 +508,9 @@ void main() {
     'Windows local playlist reveals current track with shrinkWrap row height',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+      });
 
       final ids = [
         for (var i = 0; i < 40; i++) 't${i.toString().padLeft(3, '0')}',
@@ -567,6 +572,7 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = null;
     },
   );
 }
