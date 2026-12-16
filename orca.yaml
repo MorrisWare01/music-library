@@ -1,0 +1,13 @@
+# Orca workspace setup (shared with the team).
+# Official wiring:
+# - `orca worktree create --help`: repo-defined setup hooks; `--setup run|skip|inherit`
+# - `orca vm env doctor --help`: checks / `--run-setup` re-runs orca.yaml `scripts.setup`
+# - Project Settings → Scripts placeholder: cp "$ORCA_ROOT_PATH/.env" "$ORCA_WORKTREE_PATH/.env"
+#   (locale: ORCA_ROOT_PATH = "Path to the main repo checkout… copying shared files, like .env")
+# - With empty local Scripts.setup, Orca uses shared orca.yaml (script source shared-only).
+#
+# Agent wait-for-setup is a *local* Project Settings toggle (hookSettings), not controlled by
+# this file. Live repo setting remains start-immediately until changed in the GUI.
+scripts:
+  setup: |
+    bash scripts/orca-copy-local-env.sh
