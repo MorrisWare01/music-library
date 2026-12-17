@@ -260,7 +260,14 @@ void main() {
           kind: EntryKind.file,
         ),
       ];
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, 350));
+      await tester.drag(
+        find
+            .byWidgetPredicate(
+              (widget) => widget is CustomScrollView || widget is ListView,
+            )
+            .last,
+        const Offset(0, 350),
+      );
       await tester.pumpAndSettle();
       expect(find.text('new.mp3'), findsOneWidget);
       expect(container.read(libraryBrowserProvider).error, isNull);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -155,7 +156,11 @@ void main() {
         expect(state.path.value, 'album');
         expect(state.page, isNull);
         expect(state.loading, isFalse);
-        expect(state.error, status == 404 ? '目录不存在' : '加载失败');
+        expect(state.error, switch (status) {
+          404 => '目录不存在，请返回上一级或重试',
+          403 => '没有访问权限，请检查账号权限后重试',
+          _ => '服务器暂时异常（500），请稍后重试',
+        });
       },
     );
   }
@@ -182,9 +187,14 @@ void main() {
 
   test('retry succeeds after a network failure', () async {
     final load = controller.load();
-    repository.requests.single.result.completeError(Exception('offline'));
+    repository.requests.single.result.completeError(
+      const SocketException('offline'),
+    );
     expect(await load, isFalse);
-    expect(container.read(libraryBrowserProvider).error, '无法连接');
+    expect(
+      container.read(libraryBrowserProvider).error,
+      '无法连接服务器，请检查网络和服务器地址后重试',
+    );
     final retry = controller.load();
     repository.requests.last.succeed();
     expect(await retry, isTrue);

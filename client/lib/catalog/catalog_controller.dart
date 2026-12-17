@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/library_client.dart';
+import '../api/server_failure.dart';
 import '../device/hardware_id.dart';
 import '../domain/identity.dart';
 import '../domain/likes.dart';
@@ -129,6 +130,7 @@ class AccountCatalogState {
     this.local = LocalCatalog.empty,
     this.remoteReady = false,
     this.switching = false,
+    this.error,
   });
 
   final CatalogAccess? access;
@@ -137,6 +139,7 @@ class AccountCatalogState {
   final LocalCatalog local;
   final bool remoteReady;
   final bool switching;
+  final String? error;
 }
 
 enum AccountSwitchResult { success, failed, ignored }
@@ -191,6 +194,7 @@ class AccountCatalogController extends Notifier<AccountCatalogState> {
   /// old identity before clearing persisted credentials for a server switch.
   Future<void> disconnect() async {
     ++_revision;
+    _refreshing = null;
     state = AccountCatalogState(
       access: state.access,
       local: state.local,
@@ -234,6 +238,7 @@ class AccountCatalogController extends Notifier<AccountCatalogState> {
     var ready = false;
     var failed = false;
     var expired = false;
+    String? failure;
     if (base != null) {
       while (true) {
         try {
@@ -270,6 +275,7 @@ class AccountCatalogController extends Notifier<AccountCatalogState> {
               ? legacy
               : const CatalogState(LikesState.empty, PlaylistsState.empty);
           failed = true;
+          failure = serverFailureMessage(error);
           break;
         }
       }
@@ -282,6 +288,7 @@ class AccountCatalogController extends Notifier<AccountCatalogState> {
       playlists: catalog.playlists,
       local: local,
       remoteReady: ready,
+      error: failure,
     );
     return CatalogStartupResult(
       applied: true,
@@ -313,7 +320,88 @@ class AccountCatalogController extends Notifier<AccountCatalogState> {
       playlists: playlists ?? state.playlists,
       local: local ?? state.local,
       remoteReady: state.remoteReady,
+      error: state.error,
     );
+  }
+
+  Future<bool>? _refreshing;
+
+  /// Drain captured writes before reading; failed reads preserve the snapshot.
+  /// A switch or edit invalidates the response rather than replacing newer data.
+  Future<bool> refresh(Uri base) {
+    final existing = _refreshing;
+    if (existing != null) return existing;
+    late final Future<bool> operation;
+    operation = _refresh(base).whenComplete(() {
+      if (identical(_refreshing, operation)) _refreshing = null;
+    });
+    return _refreshing = operation;
+  }
+
+  Future<bool> _refresh(Uri base) async {
+    final snapshot = state;
+    final access = snapshot.access;
+    if (access == null || snapshot.switching) return false;
+    final revision = ++_revision;
+    bool current() => ref.mounted && revision == _revision;
+    final repository = ref.read(catalogRepositoryProvider);
+    try {
+      await Future.wait<void>([_pending, _localPending]);
+      if (!current()) return false;
+      // A failed local write must never be overwritten by a disk reread.
+      if (_localSaveFailed) {
+        await repository.saveLocal(access.account, snapshot.local);
+        if (!current()) return false;
+        _localSaveFailed = false;
+      }
+      final local = await repository.loadLocal(access.account);
+      if (!current()) return false;
+      state = AccountCatalogState(
+        access: access,
+        likes: snapshot.likes,
+        playlists: snapshot.playlists,
+        local: local,
+        remoteReady: snapshot.remoteReady,
+        error: snapshot.error,
+      );
+      var remote = await repository
+          .fetch(base, access)
+          .timeout(const Duration(seconds: 30));
+      if (!current()) return false;
+      if (!snapshot.remoteReady && access.isGuest) {
+        final legacy = await repository.loadLegacy();
+        if (!current()) return false;
+        if (remote.likes.paths.isEmpty &&
+            remote.playlists.items.isEmpty &&
+            (legacy.likes.paths.isNotEmpty ||
+                legacy.playlists.items.isNotEmpty)) {
+          await repository.save(base, access, legacy);
+          if (!current()) return false;
+          remote = legacy;
+        }
+        await repository.clearLegacy();
+        if (!current()) return false;
+      }
+      state = AccountCatalogState(
+        access: access,
+        likes: remote.likes,
+        playlists: remote.playlists,
+        local: local,
+        remoteReady: true,
+      );
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      state = AccountCatalogState(
+        access: access,
+        likes: state.likes,
+        playlists: state.playlists,
+        local: state.local,
+        remoteReady: state.remoteReady,
+        error: serverFailureMessage(error),
+      );
+      return false;
+    }
   }
 
   /// Capture identity and data before queueing, never when the write starts.

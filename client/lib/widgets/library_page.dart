@@ -254,10 +254,10 @@ class LibraryPageView extends ConsumerWidget {
     LibraryBrowserState browser,
     List<LibraryEntry> entries,
   ) {
-    if (browser.loading) {
+    if (browser.loading && browser.page == null) {
       return _status(const CircularProgressIndicator());
     }
-    if (browser.error != null) {
+    if (browser.error != null && browser.page == null) {
       return _status(Text(browser.error!));
     }
     if (entries.isEmpty) {

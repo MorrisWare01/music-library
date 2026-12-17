@@ -57,6 +57,7 @@ final downloadProvider = NotifierProvider<DownloadController, DownloadState>(
 class DownloadController extends Notifier<DownloadState> {
   final _jobs = <String, _Job>{};
   final _removing = <String>{};
+  final _publicationPending = <String>{};
   DownloadStorage? _storage;
   Uri? _base;
 
@@ -97,12 +98,32 @@ class DownloadController extends Notifier<DownloadState> {
     }
     _base = base;
     _storage = storage;
+    _publicationPending.clear();
     state = DownloadState(
+      order: List.unmodifiable(files.keys),
       statuses: Map.unmodifiable({
         for (final key in files.keys) key: const DownloadDone(),
       }),
       files: Map.unmodifiable(files),
     );
+  }
+
+  /// Merge a fresh disk scan without cancelling active tasks or dropping files
+  /// when platform access is temporarily unavailable.
+  void discover(Map<String, String> files) {
+    for (final entry in files.entries) {
+      if (_jobs.containsKey(entry.key) ||
+          _removing.contains(entry.key) ||
+          state.files.containsKey(entry.key)) {
+        continue;
+      }
+      _status(
+        entry.key,
+        entry.key.split('/').last,
+        const DownloadDone(),
+        file: entry.value,
+      );
+    }
   }
 
   void _status(String key, String name, DownloadStatus status, {String? file}) {
@@ -151,6 +172,21 @@ class DownloadController extends Notifier<DownloadState> {
       if (partialPath == null) throw StateError('Invalid download path');
       partial = File(partialPath);
       await Directory(p.dirname(partialPath)).create(recursive: true);
+      Future<void> publish() async {
+        job.publishing = true;
+        _publicationPending.add(key);
+        final file = await storage.publish(key, partialPath);
+        if (file == null || file.isEmpty) {
+          throw StateError('Download publication failed');
+        }
+        _publicationPending.remove(key);
+        if (active()) _status(key, name, const DownloadDone(), file: file);
+      }
+
+      if (_publicationPending.contains(key) && await partial.exists()) {
+        await publish();
+        return;
+      }
       if (await partial.exists()) {
         if (prior is DownloadPaused) {
           received = await partial.length();
@@ -199,11 +235,7 @@ class DownloadController extends Notifier<DownloadState> {
       if (total != null && received != total) {
         throw StateError('Incomplete download');
       }
-      job.publishing = true;
-      final file = await storage.publish(key, partialPath);
-      if (!active()) return;
-      if (file == null) throw StateError('Download publication failed');
-      _status(key, name, const DownloadDone(), file: file);
+      await publish();
     } catch (_) {
       if (active() && !job.paused) {
         _status(key, name, const DownloadFailed());
@@ -219,6 +251,7 @@ class DownloadController extends Notifier<DownloadState> {
       if (ref.mounted &&
           !job.cancelled &&
           !job.paused &&
+          !job.publishing &&
           state.statuses[key] is DownloadFailed) {
         try {
           if (await partial?.exists() ?? false) await partial!.delete();
@@ -242,6 +275,7 @@ class DownloadController extends Notifier<DownloadState> {
         await job.done.future;
       }
       await storage.remove(key, localPath);
+      _publicationPending.remove(key);
       if (!ref.mounted) return;
       state = DownloadState(
         statuses: Map.unmodifiable({...state.statuses}..remove(key)),
