@@ -234,6 +234,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   Duration get _playbackPosition => ref.read(playbackStateProvider).position;
   bool get _switching => ref.read(accountCatalogProvider).switching;
   bool _reconnecting = false;
+  Future<void>? _pageRefresh;
+  bool _refreshingPage = false;
   int _bootGen = 0;
   Timer? _startupDeadline;
   Completer<void>? _startupCancelled;
@@ -505,12 +507,16 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     setState(() => _savedServer = server);
     if (initial) {
       await _boot();
-    } else if (server != _base || ref.read(libraryBrowserProvider).error != null) {
+    } else if (server != _base ||
+        ref.read(libraryBrowserProvider).error != null ||
+        ref.read(accountCatalogProvider).error != null) {
       await _reconnectServer();
     }
   }
 
   Future<void> _reconnectServer() async {
+    _pageRefresh = null;
+    _refreshingPage = false;
     setState(() => _reconnecting = true);
     ++_bootGen;
     _cancelStartup();
@@ -550,7 +556,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       await _boot(restorePlayback: false);
       if (mounted) {
         _snack(
-          ref.read(libraryBrowserProvider).error == null
+          ref.read(libraryBrowserProvider).error == null &&
+                  ref.read(accountCatalogProvider).error == null
               ? '已重新连接服务器'
               : '服务器连接失败，请检查地址或网络后重试',
         );
@@ -741,6 +748,43 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   Future<void> _load({LibraryPath? path}) async {
     final applied = await _libraryBrowser.load(path: path);
     if (mounted && applied) _maybeRefreshPlayingListAfterDataChange();
+  }
+
+  /// One Future covers local reads and real API requests, without resetting playback.
+  Future<void> _refreshPage() {
+    final pending = _pageRefresh;
+    if (pending != null) return pending;
+    final base = _base;
+    if (base == null || _reconnecting || _switching) return Future<void>.value();
+    final generation = _bootGen;
+    bool current() => _bootAlive(generation) && _base == base;
+    setState(() => _refreshingPage = true);
+    late final Future<void> operation;
+    operation = (() async {
+      await Future.wait<void>([
+        _load(),
+        _catalog.refresh(base).then<void>((_) {}),
+        (() async {
+          final store = _userDownloads;
+          if (store == null) return;
+          try {
+            final files = await store.scanPlayablePaths(preserveKnown: true);
+            if (!current()) return;
+            _downloadService.discover(files);
+            setState(() => _localFiles.addAll(files));
+          } catch (_) {
+            if (current()) _snack('无法刷新本地下载，请检查目录权限后重试');
+          }
+        })(),
+      ]);
+    })().whenComplete(() {
+      if (mounted && identical(_pageRefresh, operation)) {
+        _pageRefresh = null;
+        setState(() => _refreshingPage = false);
+      }
+    });
+    _pageRefresh = operation;
+    return operation;
   }
 
   Future<void> _open(LibraryEntry entry) => _load(path: entry.path);
@@ -2619,6 +2663,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
 
   Widget _mobileLayout() => Consumer(
     builder: (context, ref, _) {
+      ref.watch(libraryBrowserProvider.select((state) => state.error));
+      ref.watch(accountCatalogProvider.select((state) => state.error));
       if (_section == AppSection.library) {
         ref.watch(
           libraryBrowserProvider.select((state) => state.path.parent != null),
@@ -2691,6 +2737,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
             bottomNavigationBar: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _mobileServerStatus(),
                 PlaybackProgressRegion(
                   builder: (context, position, duration) => MobileMiniPlayer(
                     data: _mobilePlayback(position, duration),
@@ -2768,17 +2815,77 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
     );
   }
 
+  Widget _mobileServerStatus() {
+    final error =
+        ref.read(libraryBrowserProvider).error ??
+        ref.read(accountCatalogProvider).error;
+    if (error == null) return const SizedBox.shrink();
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.errorContainer,
+      child: SafeArea(
+        top: false,
+        bottom: false, // NavigationBar below owns the bottom system inset.
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+          child: Row(
+            children: [
+              Icon(Icons.cloud_off_outlined, color: colors.onErrorContainer),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  error,
+                  style: TextStyle(color: colors.onErrorContainer),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (_refreshingPage)
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              TextButton(
+                onPressed: _refreshingPage || _reconnecting || _switching
+                    ? null
+                    : () => unawaited(_refreshPage()),
+                child: Text(_refreshingPage ? '正在重试…' : '重试'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _mobileRefresh(Widget child) => RefreshIndicator(
+    onRefresh: _refreshPage,
+    child: ScrollConfiguration(
+      behavior: const _RefreshScrollBehavior(),
+      child: child,
+    ),
+  );
+
+  Widget _refreshEmpty(String text) => CustomScrollView(
+    physics: const AlwaysScrollableScrollPhysics(),
+    slivers: [
+      SliverFillRemaining(hasScrollBody: false, child: Center(child: Text(text))),
+    ],
+  );
+
   Widget _sectionBody({bool includeQueue = true, bool mobile = false}) {
     if (includeQueue && _viewingQueue) {
       return _queueBody();
     }
     switch (_section) {
       case AppSection.playlists:
-        return _playlistsBody(mobile: mobile);
+        final body = _playlistsBody(mobile: mobile);
+        return mobile ? _mobileRefresh(body) : body;
       case AppSection.library:
         return _libraryBody();
       case AppSection.mine:
-        return _mineBody();
+        final body = _mineBody();
+        return mobile ? _mobileRefresh(body) : body;
       case AppSection.downloads:
         return _downloadsBody();
       case AppSection.settings:
@@ -3071,9 +3178,15 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         ],
       ),
       if (_shownPlaylists.isEmpty)
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: Text('还没有歌单'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Text(
+            _access == null
+                ? '正在读取歌单…'
+                : ref.read(accountCatalogProvider).error != null
+                ? '歌单暂时无法读取，可下拉或点击下方重试'
+                : '还没有歌单',
+          ),
         )
       else
         for (final playlist in _shownPlaylists)
@@ -3123,7 +3236,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
       query,
     );
     if (results.isEmpty) {
-      return const Center(child: Text('没有匹配的歌单或歌曲'));
+      return _refreshEmpty('没有匹配的歌单或歌曲');
     }
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -3389,10 +3502,8 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         children: [
           Expanded(
             child: tracks.isEmpty
-                ? Center(
-                    child: Text(
-                      foldQuery(query).isEmpty ? '这个歌单是空的' : '没有匹配的曲子',
-                    ),
+                ? _refreshEmpty(
+                    foldQuery(query).isEmpty ? '这个歌单是空的' : '没有匹配的曲子',
                   )
                 : ListView.separated(
                     controller: _playlistDetailScroll,
@@ -3524,7 +3635,9 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         children: [
           Expanded(
             child: ids.isEmpty
-                ? Center(child: Text(folded.isEmpty ? '这个歌单是空的' : '没有匹配的曲子'))
+                ? _refreshEmpty(
+                    folded.isEmpty ? '这个歌单是空的' : '没有匹配的曲子',
+                  )
                 : ListView.separated(
                     controller: _playlistDetailScroll,
                     itemCount: ids.length,
@@ -3892,15 +4005,22 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
   }
 
   Widget _downloadsBody() {
+    final scanWarning = _userDownloads?.scanWarning;
     if (_downloadOrder.isEmpty) {
-      return const Center(child: Text('暂无下载任务'));
+      return Center(child: Text(scanWarning ?? '暂无下载任务'));
     }
     return BatchTrackSelection(
       key: const ValueKey('downloads-selection'),
       trackIds: List.of(_downloadOrder),
       onDelete: _batchRemoveDownloads,
       deleteLabel: '删除下载',
-      header: Text('下载任务 · ${_downloadOrder.length}'),
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('下载任务 · ${_downloadOrder.length}'),
+          if (scanWarning != null) Text(scanWarning),
+        ],
+      ),
       child: ListView.separated(
         itemCount: _downloadOrder.length,
         separatorBuilder: (_, __) => const Divider(height: 1),
@@ -3913,7 +4033,13 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
           final title = _downloadTitles[key] ?? key.split('/').last;
           final path = LibraryPath.tryParse(key);
           final progress = downloadProgress(status);
-          final label = downloadStatusLabel(status);
+          final label = status is DownloadFailed
+              ? (_userDownloads?.downloadFailureMessage ??
+                    downloadStatusLabel(status))
+              : downloadStatusLabel(status);
+          final location = status is DownloadDone
+              ? _userDownloads?.saveLocation(key, _localFiles[key])
+              : null;
           final (received, total) = switch (status) {
             DownloadRunning(:final received, :final total) => (received, total),
             DownloadPaused(:final received, :final total) => (received, total),
@@ -3936,6 +4062,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
                 ],
                 const SizedBox(height: 6),
                 Text(detail),
+                if (location != null) SelectableText('保存位置：$location'),
               ],
             ),
             isThreeLine: progress != null,
@@ -4027,7 +4154,7 @@ class _MusicHomeState extends ConsumerState<MusicHome> {
         children: [
           Expanded(
             child: _likes.paths.isEmpty
-                ? const Center(child: Text('还没有喜欢的曲子'))
+                ? _refreshEmpty('还没有喜欢的曲子')
                 : ListView.separated(
                     itemCount: _likes.paths.length,
                     separatorBuilder: (_, __) => const Divider(height: 1),
@@ -4499,6 +4626,14 @@ final class _TrackRowShell extends StatelessWidget {
       ),
     );
   }
+}
+
+class _RefreshScrollBehavior extends MaterialScrollBehavior {
+  const _RefreshScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const AlwaysScrollableScrollPhysics();
 }
 
 Widget _downloadButton(DownloadStatus? status, VoidCallback onDownload) {

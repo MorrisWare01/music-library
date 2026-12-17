@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/library_client.dart';
+import '../api/server_failure.dart';
 import '../domain/library_entry.dart';
 import '../domain/library_path.dart';
 
@@ -73,6 +74,7 @@ class LibraryBrowserController extends Notifier<LibraryBrowserState> {
     state = LibraryBrowserState(
       base: state.base,
       path: state.path,
+      page: state.page,
       loading: false,
       error: message,
     );
@@ -92,8 +94,9 @@ class LibraryBrowserController extends Notifier<LibraryBrowserState> {
     state = LibraryBrowserState(
       base: base,
       path: target,
+      page: target.value == state.path.value ? state.page : null,
       loading: base != null,
-      error: base == null ? (state.error ?? '无法连接') : null,
+      error: base == null ? (state.error ?? '无法连接') : state.error,
     );
     if (base == null) return false;
     bool current() => ref.mounted && generation == _generation;
@@ -115,15 +118,13 @@ class LibraryBrowserController extends Notifier<LibraryBrowserState> {
         loading: false,
       );
       return true;
-    } on TimeoutException {
+    } catch (error) {
       if (!current()) return false;
-      fail('媒体库加载超时，请检查网络或服务端后重试');
-    } on LibraryException catch (error) {
-      if (!current()) return false;
-      fail(error.status == 404 ? '目录不存在' : '加载失败');
-    } catch (_) {
-      if (!current()) return false;
-      fail('无法连接');
+      fail(
+        error is LibraryException && error.status == 404
+            ? '目录不存在，请返回上一级或重试'
+            : serverFailureMessage(error),
+      );
     }
     return false;
   }
